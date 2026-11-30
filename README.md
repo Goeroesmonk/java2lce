@@ -1,4 +1,4 @@
-# ViaProxy-lce
+# java2lce
 
 A [ViaProxy](https://github.com/ViaVersion/ViaProxy) plugin that lets **Java Edition** clients join
 **Minecraft Legacy Console Edition (LCE) Revelations** servers.
@@ -10,7 +10,7 @@ Java version ViaProxy supports (1.7 up to the newest).
 
 ## Install
 
-1. Download `ViaProxyLCE-x.y.z.jar` from [Releases](../../releases) or [build it](#build).
+1. Download `java2lce-x.y.z.jar` from [Releases](../../releases) or [build it](#build).
 2. Put it into ViaProxy's `plugins` folder.
 3. Start ViaProxy (3.4.0 or newer).
 4. Set **Server Version** to `LCE Revelations` and **Server Address** to the LCE server (for example `lce.example.net`).
@@ -39,7 +39,7 @@ Your user name is the one of your Java client (with `proxy-online-mode` off, any
 
 ## Config
 
-`plugins/LCERevelations/config.yml` (an old `config.properties` is taken over automatically), texts in `messages.yml`:
+`plugins/java2lce/config.yml` (an old `config.properties` is taken over automatically), texts in `messages.yml`:
 
 | Option | Default | Meaning |
 |---|---|---|

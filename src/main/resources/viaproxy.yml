@@ -1,5 +1,5 @@
-name: "LCERevelations"
+name: "java2lce"
 version: "${version}"
 author: "Goeroesmonk"
-main: "io.github.goeroesmonk.lceviaproxy.LcePlugin"
+main: "io.github.goeroesmonk.java2lce.LcePlugin"
 min-version: "3.4.0"

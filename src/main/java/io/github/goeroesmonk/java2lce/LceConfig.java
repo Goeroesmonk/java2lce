@@ -1,4 +1,4 @@
-package io.github.goeroesmonk.lceviaproxy;
+package io.github.goeroesmonk.java2lce;
 
 import net.raphimc.viaproxy.util.logging.Logger;
 
@@ -13,7 +13,7 @@ import java.util.Map;
 import java.util.Properties;
 
 /**
- * plugins/LCERevelations/config.yml (an old config.properties is taken over and renamed to config.properties.old).
+ * plugins/java2lce/config.yml (an old config.properties is taken over and renamed to config.properties.old).
  */
 public final class LceConfig {
 
@@ -176,7 +176,7 @@ public final class LceConfig {
             }
         }
         try {
-            final byte[] h = MessageDigest.getInstance("SHA-256").digest(("LCERevelations:" + userName.toLowerCase()).getBytes(StandardCharsets.UTF_8));
+            final byte[] h = MessageDigest.getInstance("SHA-256").digest(("LCERevelations:" /* the old plugin name: keeps the same xuid */ + userName.toLowerCase()).getBytes(StandardCharsets.UTF_8));
             long v = 0;
             for (int i = 0; i < 8; i++) {
                 v = (v << 8) | (h[i] & 0xFF);

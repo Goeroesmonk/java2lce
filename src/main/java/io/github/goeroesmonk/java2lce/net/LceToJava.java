@@ -1,7 +1,7 @@
-package io.github.goeroesmonk.lceviaproxy.net;
+package io.github.goeroesmonk.java2lce.net;
 
-import io.github.goeroesmonk.lceviaproxy.data.LceSounds;
-import io.github.goeroesmonk.lceviaproxy.data.LceText;
+import io.github.goeroesmonk.java2lce.data.LceSounds;
+import io.github.goeroesmonk.java2lce.data.LceText;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
 
@@ -324,7 +324,7 @@ public final class LceToJava {
                 this.lastMoved.put(eid, ++this.moveCounter); // a new player / mob: counts as moved
                 final String javaName = name.length() > 16 ? name.substring(0, 16) : name;
                 if (this.skins != null) {
-                    io.github.goeroesmonk.lceviaproxy.skin.LceSkins.register(javaName, skinId, playerIndex);
+                    io.github.goeroesmonk.java2lce.skin.LceSkins.register(javaName, skinId, playerIndex);
                     this.before.add(() -> this.skins.beforeSpawn(eid, javaName));
                     this.after.add(() -> this.skins.afterSpawn(eid, javaName));
                 }

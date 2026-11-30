@@ -14,5 +14,5 @@ jobs:
       - run: chmod +x gradlew && ./gradlew build
       - uses: actions/upload-artifact@v7
         with:
-          name: ViaProxyLCE
+          name: java2lce
           path: build/libs/*.jar

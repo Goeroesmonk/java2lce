@@ -1,4 +1,4 @@
-package io.github.goeroesmonk.lceviaproxy.data;
+package io.github.goeroesmonk.java2lce.data;
 
 import java.util.Map;
 

@@ -1,6 +1,6 @@
-package io.github.goeroesmonk.lceviaproxy;
+package io.github.goeroesmonk.java2lce;
 
-import io.github.goeroesmonk.lceviaproxy.net.LceCodec;
+import io.github.goeroesmonk.java2lce.net.LceCodec;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelPipeline;
 import io.netty.util.AttributeKey;
@@ -27,7 +27,7 @@ public class LcePlugin extends ViaProxyPlugin {
     /**
      * Set on the client (C2P) channel when the backend is an LCE server.
      */
-    public static final AttributeKey<Boolean> LCE_TARGET = AttributeKey.valueOf("lceviaproxy-target");
+    public static final AttributeKey<Boolean> LCE_TARGET = AttributeKey.valueOf("java2lce-target");
 
     /**
      * ViaLegacy's pre-netty stream splitter; the LCE codec takes its place.
@@ -48,11 +48,22 @@ public class LcePlugin extends ViaProxyPlugin {
 
     @Override
     public void onEnable() {
+        // the plugin was called LCERevelations before: take its folder over
+        final java.io.File oldFolder = new java.io.File(this.getDataFolder().getParentFile(), "LCERevelations");
+        final java.io.File[] oldFiles = oldFolder.listFiles();
+        if (oldFiles != null && !new java.io.File(this.getDataFolder(), "config.yml").exists()) {
+            this.getDataFolder().mkdirs(); // ViaProxy may have made it already
+            for (java.io.File f : oldFiles) {
+                if (!f.renameTo(new java.io.File(this.getDataFolder(), f.getName()))) Logger.LOGGER.warn("java2lce: could not move " + f);
+            }
+            if (!oldFolder.delete()) Logger.LOGGER.warn("java2lce: " + oldFolder + " is not empty, delete it yourself");
+            else Logger.LOGGER.info("java2lce: moved the settings from " + oldFolder.getName() + " to " + this.getDataFolder().getName());
+        }
         config = new LceConfig(this.getDataFolder());
         messages = new LceMessages(this.getDataFolder());
         LceVersions.register();
         ViaProxy.EVENT_MANAGER.register(this);
-        Logger.LOGGER.info("LCERevelations loaded: added \"" + LceVersions.LCE_REVELATIONS.getName() + "\" server version");
+        Logger.LOGGER.info("java2lce loaded: added \"" + LceVersions.LCE_REVELATIONS.getName() + "\" server version");
     }
 
     @EventHandler
@@ -79,8 +90,8 @@ public class LcePlugin extends ViaProxyPlugin {
             c2p.attr(LCE_TARGET).set(Boolean.TRUE);
         }
         event.setServerVersion(LceVersions.baseVersion());
-        if (config.lceSkins()) io.github.goeroesmonk.lceviaproxy.skin.LceSkins.install();
-        io.github.goeroesmonk.lceviaproxy.net.DelayedBlockAck.install();
+        if (config.lceSkins()) io.github.goeroesmonk.java2lce.skin.LceSkins.install();
+        io.github.goeroesmonk.java2lce.net.DelayedBlockAck.install();
         Logger.LOGGER.info("Connecting to LCE Revelations server " + address);
     }
 

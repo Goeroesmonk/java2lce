@@ -1,11 +1,11 @@
-package io.github.goeroesmonk.lceviaproxy.net;
+package io.github.goeroesmonk.java2lce.net;
 
 import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.api.minecraft.GameProfile;
 import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
 import com.viaversion.viaversion.api.type.Types;
 import com.viaversion.viaversion.protocols.v1_8to1_9.packet.ClientboundPackets1_8;
-import io.github.goeroesmonk.lceviaproxy.skin.LceSkins;
+import io.github.goeroesmonk.java2lce.skin.LceSkins;
 import io.netty.channel.Channel;
 import net.raphimc.vialegacy.protocol.release.r1_7_6_10tor1_8.Protocolr1_7_6_10Tor1_8;
 import net.raphimc.viaproxy.proxy.session.ProxyConnection;
@@ -58,7 +58,7 @@ final class PlayerSkins {
         if (e == null || !e.name.equals(name)) return;
         if (LceSkins.texture(name) != null) send(e, true);
         this.channel.eventLoop().schedule(() -> {
-            if (this.channel.isActive() && e.equals(this.shown.get(eid))) send(e, true);
+            if (this.channel.isActive() && (e.equals(this.shown.get(eid)) || this.listed.containsValue(e))) send(e, true);
         }, READD_DELAY_MS, TimeUnit.MILLISECONDS);
     }
 

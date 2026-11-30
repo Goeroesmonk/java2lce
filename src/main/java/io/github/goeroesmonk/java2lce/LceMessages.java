@@ -1,4 +1,4 @@
-package io.github.goeroesmonk.lceviaproxy;
+package io.github.goeroesmonk.java2lce;
 
 import net.raphimc.viaproxy.util.logging.Logger;
 
@@ -9,7 +9,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * plugins/LCERevelations/messages.yml: texts of the messages the plugin makes. Simple "key: value" lines (the value may
+ * plugins/java2lce/messages.yml: texts of the messages the plugin makes. Simple "key: value" lines (the value may
  * be quoted), "&" or "§" color codes, %player% = the player's name.
  */
 public final class LceMessages {

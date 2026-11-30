@@ -1,4 +1,4 @@
-package io.github.goeroesmonk.lceviaproxy.skin;
+package io.github.goeroesmonk.java2lce.skin;
 
 import com.viaversion.viaversion.api.Via;
 import com.viaversion.viaversion.api.minecraft.GameProfile;

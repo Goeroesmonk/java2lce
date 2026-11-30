@@ -1,4 +1,4 @@
-package io.github.goeroesmonk.lceviaproxy.net;
+package io.github.goeroesmonk.java2lce.net;
 
 import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;

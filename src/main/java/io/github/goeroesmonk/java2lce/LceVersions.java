@@ -1,4 +1,4 @@
-package io.github.goeroesmonk.lceviaproxy;
+package io.github.goeroesmonk.java2lce;
 
 import com.viaversion.viaversion.api.protocol.version.ProtocolVersion;
 import com.viaversion.viaversion.api.protocol.version.VersionType;

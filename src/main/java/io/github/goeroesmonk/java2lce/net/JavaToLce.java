@@ -1,4 +1,4 @@
-package io.github.goeroesmonk.lceviaproxy.net;
+package io.github.goeroesmonk.java2lce.net;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;

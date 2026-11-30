@@ -1,6 +1,6 @@
-package io.github.goeroesmonk.lceviaproxy.net;
+package io.github.goeroesmonk.java2lce.net;
 
-import io.github.goeroesmonk.lceviaproxy.LceConfig;
+import io.github.goeroesmonk.java2lce.LceConfig;
 import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.api.minecraft.GameProfile;
 import net.raphimc.vialegacy.protocol.release.r1_7_6_10tor1_8.Protocolr1_7_6_10Tor1_8;
@@ -71,7 +71,7 @@ public final class LceCodec extends ChannelDuplexHandler {
         if (this.config.lceSkins()) this.toJava.skins = new PlayerSkins(ctx.channel(), this.config.debug());
         if (this.config.worldBorder()) this.toJava.edge = new WorldEdge(ctx.channel(), ctx.alloc(), this.config.debug());
         if (this.config.joinLeaveMessages() || this.toJava.skins != null) {
-            this.toJava.presence = new Presence(this.config.joinLeaveMessages() ? io.github.goeroesmonk.lceviaproxy.LcePlugin.messages() : null,
+            this.toJava.presence = new Presence(this.config.joinLeaveMessages() ? io.github.goeroesmonk.java2lce.LcePlugin.messages() : null,
                     this.toJava.skins);
         }
         this.toLce = new JavaToLce(ctx.alloc(), this.toJava);
@@ -278,7 +278,7 @@ public final class LceCodec extends ChannelDuplexHandler {
             }
             case 0xFF -> {
                 final int reason = this.stream.readInt();
-                final String text = io.github.goeroesmonk.lceviaproxy.data.LceText.disconnect(reason);
+                final String text = io.github.goeroesmonk.java2lce.data.LceText.disconnect(reason);
                 if (this.state == State.PING) {
                     answerPing(ctx, "§c" + text, 0);
                 } else {
@@ -355,7 +355,8 @@ public final class LceCodec extends ChannelDuplexHandler {
                     user.get(TablistStorage.class);
             // ViaLegacy looks it up by its own class
             user.getStoredObjects().put(TablistStorage.class, new LceTablist(user, old, () -> this.selfTexture != null
-                    ? new GameProfile.Property("textures", this.selfTexture[0], this.selfTexture[1]) : null));
+                    ? new GameProfile.Property("textures", this.selfTexture[0], this.selfTexture[1]) : null,
+                    () -> this.toJava != null && this.toJava.skins != null));
         } catch (Throwable t) {
             Logger.LOGGER.warn("LCE: could not set up the player list: " + t);
         }
@@ -657,7 +658,7 @@ public final class LceCodec extends ChannelDuplexHandler {
     private void writeGoodbye(final ChannelHandlerContext ctx, final ByteBuf out) {
         if (this.goodbyeSent || this.state != State.PLAY || !this.config.goodbyeMessage()) return;
         this.goodbyeSent = true;
-        final io.github.goeroesmonk.lceviaproxy.LceMessages messages = io.github.goeroesmonk.lceviaproxy.LcePlugin.messages();
+        final io.github.goeroesmonk.java2lce.LceMessages messages = io.github.goeroesmonk.java2lce.LcePlugin.messages();
         final String text = messages == null ? "" : messages.get("goodbye", this.userName);
         if (text.isEmpty()) return;
         final ByteBuf chat = this.toLce.chat(text);

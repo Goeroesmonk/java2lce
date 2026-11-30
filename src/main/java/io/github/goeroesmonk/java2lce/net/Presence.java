@@ -1,6 +1,6 @@
-package io.github.goeroesmonk.lceviaproxy.net;
+package io.github.goeroesmonk.java2lce.net;
 
-import io.github.goeroesmonk.lceviaproxy.LceMessages;
+import io.github.goeroesmonk.java2lce.LceMessages;
 
 import java.util.HashMap;
 import java.util.Iterator;

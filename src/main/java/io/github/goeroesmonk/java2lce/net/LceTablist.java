@@ -1,4 +1,4 @@
-package io.github.goeroesmonk.lceviaproxy.net;
+package io.github.goeroesmonk.java2lce.net;
 
 import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.api.minecraft.GameProfile;
@@ -15,11 +15,15 @@ import java.util.function.Supplier;
 final class LceTablist extends TablistStorage {
 
     private final Supplier<GameProfile.Property> selfTexture;
+    /** true: PlayerSkins keeps the entries of other players (and removes them), ViaLegacy must not remove them */
+    private final java.util.function.BooleanSupplier managed;
 
-    LceTablist(final UserConnection user, final TablistStorage old, final Supplier<GameProfile.Property> selfTexture) {
+    LceTablist(final UserConnection user, final TablistStorage old, final Supplier<GameProfile.Property> selfTexture,
+               final java.util.function.BooleanSupplier managed) {
         super(user);
         if (old != null) this.getTablist().putAll(old.getTablist());
         this.selfTexture = selfTexture;
+        this.managed = managed;
     }
 
     @Override
@@ -27,6 +31,13 @@ final class LceTablist extends TablistStorage {
         final GameProfile profile = entry.getGameProfile();
         final java.util.UUID self = this.user().getProtocolInfo().getUuid();
         if (profile == null || self == null || !self.equals(profile.id())) {
+            if (profile != null && this.managed.getAsBoolean()) {
+                // keep it: ViaLegacy removes it 2 ticks later, and a player that despawned before PlayerSkins added it
+                // again was missing from the tab list (PlayerSkins removes it when the player is gone)
+                entry.setPing(0);
+                sendAddEntry(entry);
+                return;
+            }
             super.sendTempEntry(entry);
             return;
         }
