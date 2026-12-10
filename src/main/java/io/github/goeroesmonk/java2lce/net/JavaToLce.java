@@ -55,12 +55,15 @@ public final class JavaToLce {
             if (now > this.ids.tpUntil) {
                 this.ids.tpHold = false;
                 this.ids.tpUntil = 0;
-                LceToJava.debugLog("Teleport: the client did not get there in time, moves go on");
+                if (!this.ids.tpQuick) LceToJava.debugLog("Teleport: the client did not get there in time, moves go on");
+                this.ids.tpQuick = false;
+            } else if (this.ids.tpQuick) {
+                return null; // moves from before the client got the correction
             } else if (this.ids.tpHold) {
                 return null; // chunks are not there yet: the client is falling
-            } else if (Math.abs(in.getDouble(in.readerIndex()) - this.ids.tpX) < 0.01
-                    && Math.abs(in.getDouble(in.readerIndex() + 8) - this.ids.tpY) < 0.3
-                    && Math.abs(in.getDouble(in.readerIndex() + 24) - this.ids.tpZ) < 0.01) {
+            } else if (Math.abs(in.getDouble(in.readerIndex()) - this.ids.tpX) < 3 // near it: the player may be walking already
+                    && Math.abs(in.getDouble(in.readerIndex() + 8) - this.ids.tpY) < 3
+                    && Math.abs(in.getDouble(in.readerIndex() + 24) - this.ids.tpZ) < 3) {
                 this.ids.tpUntil = 0;
                 LceToJava.debugLog("Teleport: the client is at the new position");
             } else {

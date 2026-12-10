@@ -103,6 +103,8 @@ public final class LceToJava {
     long tpUntil;
     /** true until the chunks around the teleport position are there: the client's moves are not sent to the server */
     boolean tpHold;
+    /** a small correction: the client's moves are dropped for a moment only (tpUntil) */
+    boolean tpQuick;
 
     /** Sends a packet to the LCE server (set by LceCodec). */
     java.util.function.Consumer<ByteBuf> toServer;
@@ -321,19 +323,30 @@ public final class LceToJava {
                     echo.writeFloat(b.getFloat(1 + 36));
                     echo.writeByte(0);
                     this.toServer.accept(echo);
-                    // The client falls through the destination until its chunks are there, and the server teleports
-                    // a player back whose moves it does not like (and does it again for every move): hold the
-                    // client's moves back until the chunks are there, and put the client back where it should be.
                     this.tpX = b.getDouble(1);
                     this.tpY = b.getDouble(1 + 16);
                     this.tpZ = b.getDouble(1 + 24);
-                    if (this.spawnPosition != null) this.spawnPosition.release();
-                    this.spawnPosition = b.copy();
-                    this.spawnAt = System.currentTimeMillis();
-                    this.spawnWaitMs = 400;
-                    this.clientMoved = false;
-                    this.tpHold = true;
-                    this.tpUntil = this.spawnAt + SPAWN_CHECK_MS + 500;
+                    final double dx = this.clientX - this.tpX, dy = this.clientY - this.tpY, dz = this.clientZ - this.tpZ;
+                    if (this.clientMoved && dx * dx + dy * dy + dz * dz < 8 * 8) {
+                        // a small correction while walking (the server did not like a move): the client keeps playing;
+                        // only the moves it had already sent with the old position are dropped
+                        this.tpQuick = true;
+                        this.tpHold = false;
+                        this.tpUntil = System.currentTimeMillis() + 150;
+                    } else {
+                        // A real teleport. The client falls through the destination until its chunks are there, and the
+                        // server teleports a player back whose moves it does not like (and does it again for every
+                        // move): hold the client's moves back until the chunks are there, and put the client back
+                        // where it should be.
+                        this.tpQuick = false;
+                        if (this.spawnPosition != null) this.spawnPosition.release();
+                        this.spawnPosition = b.copy();
+                        this.spawnAt = System.currentTimeMillis();
+                        this.spawnWaitMs = 400;
+                        this.clientMoved = false;
+                        this.tpHold = true;
+                        this.tpUntil = this.spawnAt + SPAWN_CHECK_MS + 500;
+                    }
                     if (this.debug) debugLog("Teleport: echoed the position to the server, holding client moves until they match");
                 }
             }
