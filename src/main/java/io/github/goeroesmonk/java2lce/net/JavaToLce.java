@@ -36,18 +36,6 @@ public final class JavaToLce {
      * @return the LCE packet, or null to drop it
      */
     public ByteBuf translate(final int id, final ByteBuf in) {
-        if ((id == 0x0B || id == 0x0D) && this.ids.tpUntil != 0 && in.readableBytes() >= 32) {
-            if (System.currentTimeMillis() > this.ids.tpUntil) {
-                this.ids.tpUntil = 0;
-                LceToJava.debugLog("Teleport: the client did not send the new position in time, moves go on");
-            } else if (Math.abs(in.getDouble(in.readerIndex()) - this.ids.tpX) < 0.01
-                    && Math.abs(in.getDouble(in.readerIndex() + 24) - this.ids.tpZ) < 0.01) {
-                this.ids.tpUntil = 0;
-                LceToJava.debugLog("Teleport: the client is at the new position");
-            } else {
-                return null; // an old position
-            }
-        }
         // remember the rotation (used when getting out of a vehicle)
         if ((id == 0x0B || id == 0x0D) && in.readableBytes() >= 32) { // position (x, feet y, stance, z)
             this.ids.clientX = in.getDouble(in.readerIndex());
@@ -61,6 +49,23 @@ public final class JavaToLce {
         } else if (id == 0x0D && in.readableBytes() >= 40) {
             this.ids.clientYaw = in.getFloat(in.readerIndex() + 32);
             this.ids.clientPitch = in.getFloat(in.readerIndex() + 36);
+        }
+        if ((id == 0x0B || id == 0x0D) && (this.ids.tpHold || this.ids.tpUntil != 0) && in.readableBytes() >= 32) {
+            final long now = System.currentTimeMillis();
+            if (now > this.ids.tpUntil) {
+                this.ids.tpHold = false;
+                this.ids.tpUntil = 0;
+                LceToJava.debugLog("Teleport: the client did not get there in time, moves go on");
+            } else if (this.ids.tpHold) {
+                return null; // chunks are not there yet: the client is falling
+            } else if (Math.abs(in.getDouble(in.readerIndex()) - this.ids.tpX) < 0.01
+                    && Math.abs(in.getDouble(in.readerIndex() + 8) - this.ids.tpY) < 0.3
+                    && Math.abs(in.getDouble(in.readerIndex() + 24) - this.ids.tpZ) < 0.01) {
+                this.ids.tpUntil = 0;
+                LceToJava.debugLog("Teleport: the client is at the new position");
+            } else {
+                return null; // an old position
+            }
         }
         switch (id) {
             case 0x00 -> {

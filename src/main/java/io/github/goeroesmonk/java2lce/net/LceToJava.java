@@ -98,8 +98,10 @@ public final class LceToJava {
     }
 
     /** After a teleport: the position the client's moves must have before they go to the server (until tpUntil). */
-    double tpX, tpZ;
+    double tpX, tpY, tpZ;
     long tpUntil;
+    /** true until the chunks around the teleport position are there: the client's moves are not sent to the server */
+    boolean tpHold;
 
     /** Sends a packet to the LCE server (set by LceCodec). */
     java.util.function.Consumer<ByteBuf> toServer;
@@ -172,7 +174,10 @@ public final class LceToJava {
             this.after.clear();
             throw e;
         }
-        if (this.spawnPosition != null && System.currentTimeMillis() - this.spawnAt > SPAWN_CHECK_MS) checkSpawn(list, true);
+        if (this.spawnPosition != null) {
+            if (System.currentTimeMillis() - this.spawnAt > SPAWN_CHECK_MS) checkSpawn(list, true);
+            else if (this.tpHold) checkSpawn(list, false); // after a teleport the chunks may be there already
+        }
         if (this.presence != null && this.playerEntityId != -1) this.presence.tick(line -> list.add(chat(line)));
         Runnable r;
         while ((r = this.before.poll()) != null) r.run();
@@ -292,6 +297,7 @@ public final class LceToJava {
                     if (this.spawnPosition != null) this.spawnPosition.release();
                     this.spawnPosition = b.copy();
                     this.spawnAt = System.currentTimeMillis();
+                    this.spawnWaitMs = 1000;
                     this.clientMoved = false;
                 }
                 if (this.riding >= 0) {
@@ -314,11 +320,19 @@ public final class LceToJava {
                     echo.writeFloat(b.getFloat(1 + 36));
                     echo.writeByte(0);
                     this.toServer.accept(echo);
-                    // the client's moves that were already on their way with the old position would make the server
-                    // teleport us again: JavaToLce drops them until the client has the new position
+                    // The client falls through the destination until its chunks are there, and the server teleports
+                    // a player back whose moves it does not like (and does it again for every move): hold the
+                    // client's moves back until the chunks are there, and put the client back where it should be.
                     this.tpX = b.getDouble(1);
+                    this.tpY = b.getDouble(1 + 16);
                     this.tpZ = b.getDouble(1 + 24);
-                    this.tpUntil = System.currentTimeMillis() + 1500;
+                    if (this.spawnPosition != null) this.spawnPosition.release();
+                    this.spawnPosition = b.copy();
+                    this.spawnAt = System.currentTimeMillis();
+                    this.spawnWaitMs = 400;
+                    this.clientMoved = false;
+                    this.tpHold = true;
+                    this.tpUntil = this.spawnAt + SPAWN_CHECK_MS + 500;
                     if (this.debug) debugLog("Teleport: echoed the position to the server, holding client moves until they match");
                 }
             }
@@ -1485,6 +1499,7 @@ public final class LceToJava {
     private final java.util.Set<Long> loadedChunks = new java.util.HashSet<>();
     private boolean expectSpawn = true;
     private ByteBuf spawnPosition;
+    private long spawnWaitMs = 1000;
     private long spawnAt;
     /** The client's last position (from its move packets). */
     double clientX, clientY, clientZ;
@@ -1498,7 +1513,7 @@ public final class LceToJava {
         final ByteBuf spawn = this.spawnPosition;
         final double x = spawn.getDouble(1), feet = spawn.getDouble(1 + 16), z = spawn.getDouble(1 + 24);
         if (!timeout) {
-            if (System.currentTimeMillis() - this.spawnAt < 1000) return; // give the client time to fall first
+            if (System.currentTimeMillis() - this.spawnAt < this.spawnWaitMs) return; // give the client time to fall first
             final int cx = (int) Math.floor(x) >> 4, cz = (int) Math.floor(z) >> 4;
             for (int dx = -1; dx <= 1; dx++) {
                 for (int dz = -1; dz <= 1; dz++) {
@@ -1508,6 +1523,10 @@ public final class LceToJava {
             }
         }
         this.spawnPosition = null;
+        if (this.tpHold) { // the client's moves go on once it is at the teleport position again
+            this.tpHold = false;
+            this.tpUntil = System.currentTimeMillis() + 1500;
+        }
         final double horizontal = (this.clientX - x) * (this.clientX - x) + (this.clientZ - z) * (this.clientZ - z);
         if (this.clientMoved && this.clientY < feet - 0.05 && horizontal < 0.25) {
             spawn.setFloat(1 + 32, this.clientYaw);   // keep where the player looks
