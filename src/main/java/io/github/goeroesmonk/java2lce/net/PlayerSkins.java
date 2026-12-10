@@ -47,7 +47,12 @@ final class PlayerSkins {
         this.debug = debug;
     }
 
+    private void log(final String s) {
+        if (this.debug) Logger.LOGGER.info("[LCE] tab: " + s);
+    }
+
     void beforeSpawn(final int eid, final String name) {
+        log("spawn " + name + " (entity " + eid + ")");
         final Entry e = new Entry(name, LceSkins.javaUuid(name));
         this.shown.put(eid, e);
         if (LceSkins.texture(name) != null) send(e, true);
@@ -124,6 +129,7 @@ final class PlayerSkins {
 
     void remove(final int eid) {
         final Entry e = this.shown.remove(eid);
+        if (e != null) log("despawn " + e.name + " (entity " + eid + ")" + (this.listed.containsValue(e) ? ", stays listed" : ""));
         if (e != null && !this.shown.containsValue(e) && !this.listed.containsValue(e)) send(e, false);
     }
 
@@ -138,6 +144,7 @@ final class PlayerSkins {
                 : new Entry("Player " + smallId, UUID.nameUUIDFromBytes(("LCE player " + smallId).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
         final Entry old = this.listed.put(smallId, e);
         if (e.equals(old)) return;
+        log("player " + smallId + " is " + e.name);
         this.channel.eventLoop().execute(() -> { // not in the middle of translating a packet
             if (!this.channel.isActive()) return;
             if (old != null && !this.shown.containsValue(old) && !this.listed.containsValue(old)) send(old, false);
@@ -149,6 +156,7 @@ final class PlayerSkins {
     void unlisted(final int smallId) {
         final Entry old = this.listed.remove(smallId);
         if (old == null) return;
+        log("player " + smallId + " (" + old.name + ") left" + (this.shown.containsValue(old) ? ", still spawned" : ""));
         this.channel.eventLoop().execute(() -> {
             if (this.channel.isActive() && !this.shown.containsValue(old) && !this.listed.containsValue(old)) send(old, false);
         });

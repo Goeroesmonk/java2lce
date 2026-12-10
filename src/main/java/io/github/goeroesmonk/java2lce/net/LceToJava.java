@@ -87,6 +87,7 @@ public final class LceToJava {
     public LceToJava(final ByteBufAllocator alloc, final boolean debug) {
         this.alloc = alloc;
         this.debug = debug;
+        if (debug) debugOn = true;
     }
 
     private static int levelIdxToDimension(final int idx) {
@@ -1624,8 +1625,10 @@ public final class LceToJava {
         in.skipBytes(players * 8 + 14 + 4 + 1 + 4);
     }
 
+    private static volatile boolean debugOn;
+
     static void debugLog(final String s) {
-        net.raphimc.viaproxy.util.logging.Logger.LOGGER.info("[LCE] " + s);
+        if (debugOn) net.raphimc.viaproxy.util.logging.Logger.LOGGER.info("[LCE] " + s);
     }
 
 }
