@@ -381,6 +381,10 @@ public final class LceCodec extends ChannelDuplexHandler {
 
     private static final long SKIN_WAIT_MS = 2000;
     private boolean retryScheduled;
+    private static final java.util.BitSet NOISY = new java.util.BitSet(256);
+    static {
+        for (int id : new int[]{0x00, 0x04, 0x18, 0x1c, 0x1d, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x28, 0x2c, 0x33, 0x35}) NOISY.set(id);
+    }
     private boolean skinDone;
     /** Our signed Mojang textures (value, signature) for our own player list entry, or null. */
     private String[] selfTexture;
@@ -502,7 +506,9 @@ public final class LceCodec extends ChannelDuplexHandler {
     private void toVia(final ChannelHandlerContext ctx, final ByteBuf packet) {
         try {
             if (this.config.debug()) {
-                Logger.LOGGER.info("[LCE] -> via 0x" + Integer.toHexString(packet.getUnsignedByte(packet.readerIndex())) + " (" + packet.readableBytes() + " bytes)");
+                final int pid = packet.getUnsignedByte(packet.readerIndex());
+                // not the packets that come hundreds of times a second: the log itself would make the game lag
+                if (!NOISY.get(pid)) Logger.LOGGER.info("[LCE] -> via 0x" + Integer.toHexString(pid) + " (" + packet.readableBytes() + " bytes)");
             }
             // Via reads the packet id as a VarInt, pre-netty ids are one unsigned byte
             final int id = packet.readUnsignedByte();
