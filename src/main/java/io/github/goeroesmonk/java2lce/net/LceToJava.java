@@ -97,6 +97,10 @@ public final class LceToJava {
         return levelIdxToDimension(levelIdx) == this.dimension;
     }
 
+    /** After a teleport: the position the client's moves must have before they go to the server (until tpUntil). */
+    double tpX, tpZ;
+    long tpUntil;
+
     /** Sends a packet to the LCE server (set by LceCodec). */
     java.util.function.Consumer<ByteBuf> toServer;
 
@@ -310,6 +314,12 @@ public final class LceToJava {
                     echo.writeFloat(b.getFloat(1 + 36));
                     echo.writeByte(0);
                     this.toServer.accept(echo);
+                    // the client's moves that were already on their way with the old position would make the server
+                    // teleport us again: JavaToLce drops them until the client has the new position
+                    this.tpX = b.getDouble(1);
+                    this.tpZ = b.getDouble(1 + 24);
+                    this.tpUntil = System.currentTimeMillis() + 1500;
+                    if (this.debug) debugLog("Teleport: echoed the position to the server, holding client moves until they match");
                 }
             }
             case 0x10 -> copy(in, out, id, "s");
@@ -1595,7 +1605,7 @@ public final class LceToJava {
         in.skipBytes(players * 8 + 14 + 4 + 1 + 4);
     }
 
-    private static void debugLog(final String s) {
+    static void debugLog(final String s) {
         net.raphimc.viaproxy.util.logging.Logger.LOGGER.info("[LCE] " + s);
     }
 

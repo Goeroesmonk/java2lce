@@ -36,6 +36,18 @@ public final class JavaToLce {
      * @return the LCE packet, or null to drop it
      */
     public ByteBuf translate(final int id, final ByteBuf in) {
+        if ((id == 0x0B || id == 0x0D) && this.ids.tpUntil != 0 && in.readableBytes() >= 32) {
+            if (System.currentTimeMillis() > this.ids.tpUntil) {
+                this.ids.tpUntil = 0;
+                LceToJava.debugLog("Teleport: the client did not send the new position in time, moves go on");
+            } else if (Math.abs(in.getDouble(in.readerIndex()) - this.ids.tpX) < 0.01
+                    && Math.abs(in.getDouble(in.readerIndex() + 24) - this.ids.tpZ) < 0.01) {
+                this.ids.tpUntil = 0;
+                LceToJava.debugLog("Teleport: the client is at the new position");
+            } else {
+                return null; // an old position
+            }
+        }
         // remember the rotation (used when getting out of a vehicle)
         if ((id == 0x0B || id == 0x0D) && in.readableBytes() >= 32) { // position (x, feet y, stance, z)
             this.ids.clientX = in.getDouble(in.readerIndex());
