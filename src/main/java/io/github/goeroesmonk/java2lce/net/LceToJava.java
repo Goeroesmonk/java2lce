@@ -97,6 +97,9 @@ public final class LceToJava {
         return levelIdxToDimension(levelIdx) == this.dimension;
     }
 
+    /** Sends a packet to the LCE server (set by LceCodec). */
+    java.util.function.Consumer<ByteBuf> toServer;
+
     private ByteBuf pkt(final int id) {
         final ByteBuf b = this.alloc.buffer();
         b.writeByte(id);
@@ -278,6 +281,7 @@ public final class LceToJava {
                 if (this.debug) {
                     debugLog("Server position " + b.getDouble(1) + " " + b.getDouble(17) + " " + b.getDouble(25) + (this.riding >= 0 ? " (riding)" : ""));
                 }
+                final boolean spawnPosition = this.expectSpawn;
                 if (this.expectSpawn) {
                     // the spawn position: comes before the chunks around it, the client may sink in a bit
                     this.expectSpawn = false;
@@ -294,6 +298,19 @@ public final class LceToJava {
                     this.dismountPositionAt = System.currentTimeMillis();
                 }
                 out.add(b);
+                if (!spawnPosition && this.riding < 0 && this.toServer != null) {
+                    // A teleport: the server ignores clicks and sends no chunks until it gets this exact position back
+                    // (PlayerConnection::synched). Give it right away instead of waiting for the Java client to.
+                    final ByteBuf echo = pkt(0x0D);
+                    echo.writeDouble(b.getDouble(1));       // x
+                    echo.writeDouble(b.getDouble(1 + 16));  // feet
+                    echo.writeDouble(b.getDouble(1 + 8));   // eyes
+                    echo.writeDouble(b.getDouble(1 + 24));  // z
+                    echo.writeFloat(b.getFloat(1 + 32));
+                    echo.writeFloat(b.getFloat(1 + 36));
+                    echo.writeByte(0);
+                    this.toServer.accept(echo);
+                }
             }
             case 0x10 -> copy(in, out, id, "s");
             case 0x11 -> copy(in, out, id, "ebibi");

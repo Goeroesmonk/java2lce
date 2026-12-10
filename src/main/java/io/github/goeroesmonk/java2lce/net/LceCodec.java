@@ -74,6 +74,7 @@ public final class LceCodec extends ChannelDuplexHandler {
             this.toJava.presence = new Presence(this.config.joinLeaveMessages() ? io.github.goeroesmonk.java2lce.LcePlugin.messages() : null,
                     this.toJava.skins);
         }
+        this.toJava.toServer = packet -> toServer(ctx, packet);
         this.toLce = new JavaToLce(ctx.alloc(), this.toJava);
     }
 
