@@ -17,7 +17,8 @@ import java.util.Map;
 final class Presence {
 
     private static final long FIRST_CYCLE_MS = 12_000; // small ids in the first cycle are players who were already there
-    private static final long LEAVE_MS = 15_000;       // not seen for this long: left
+    private static final long LEAVE_MS = 15_000;       // not seen for this long while the others are seen: left
+    private static final long LEAVE_ALONE_MS = 60_000; // not seen for this long at all: left (nobody else to compare with)
     private static final long NAME_WAIT_MS = 10_000;   // wait this long for the name of a joining player
 
     private static final class Player {
@@ -35,6 +36,7 @@ final class Presence {
     private final Map<Integer, String> names = new HashMap<>(); // entity id -> name (also after despawn)
     private final Map<Integer, Player> players = new HashMap<>(); // small id -> player
     int selfSmallId = -1;
+    private long lastAny; // when the last PlayerInfo of any player came
 
     Presence(final LceMessages messages, final PlayerSkins tab) {
         this.messages = messages;
@@ -67,6 +69,7 @@ final class Presence {
             }
         }
         p.lastSeen = now;
+        this.lastAny = now;
         if (entity >= 0 && entity != p.entity) {
             p.entity = entity;
             final String name = this.names.get(entity);
@@ -93,7 +96,9 @@ final class Presence {
                 p.joinPending = false;
                 add(out, p.name == null ? msg("join-unknown", null) : msg("join", p.name));
             }
-            if (now - p.lastSeen > LEAVE_MS) {
+            // the server (or the connection) stalling delays everybody's PlayerInfo: a player left when the others
+            // kept coming and his did not
+            if (this.lastAny - p.lastSeen > LEAVE_MS || now - p.lastSeen > LEAVE_ALONE_MS) {
                 it.remove();
                 if (this.tab != null) this.tab.unlisted(p.smallId);
                 if (!p.joinPending) {
