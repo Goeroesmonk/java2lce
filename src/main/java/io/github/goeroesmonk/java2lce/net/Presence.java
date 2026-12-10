@@ -18,7 +18,7 @@ final class Presence {
 
     private static final long FIRST_CYCLE_MS = 12_000; // small ids in the first cycle are players who were already there
     private static final long LEAVE_MS = 15_000;       // not seen for this long while the others are seen: left
-    private static final long LEAVE_ALONE_MS = 60_000; // not seen for this long at all: left (nobody else to compare with)
+    private static final long LEAVE_ALONE_MS = 25_000; // not seen for this long at all: left (nobody else to compare with)
     private static final long NAME_WAIT_MS = 10_000;   // wait this long for the name of a joining player
 
     private static final class Player {
@@ -36,6 +36,7 @@ final class Presence {
     private final Map<Integer, String> names = new HashMap<>(); // entity id -> name (also after despawn)
     private final Map<Integer, Player> players = new HashMap<>(); // small id -> player
     int selfSmallId = -1;
+    private long lastTick;
     private long lastAny; // when the last PlayerInfo of any player came
 
     Presence(final LceMessages messages, final PlayerSkins tab) {
@@ -88,8 +89,16 @@ final class Presence {
 
     /** Called with every server packet: the messages to show now. */
     void tick(final java.util.function.Consumer<String> out) {
-        if (this.players.isEmpty()) return;
         final long now = System.currentTimeMillis();
+        final long before = this.lastTick;
+        this.lastTick = now;
+        if (this.players.isEmpty()) return;
+        // the connection stalled (no packet at all for a while): the time did not count, nobody left because of it
+        if (before != 0 && now - before > 3000) {
+            final long gap = now - before;
+            this.lastAny += gap;
+            for (Player p : this.players.values()) p.lastSeen += gap;
+        }
         for (Iterator<Player> it = this.players.values().iterator(); it.hasNext(); ) {
             final Player p = it.next();
             if (p.joinPending && (p.name != null || now - p.joinAt > NAME_WAIT_MS)) {
