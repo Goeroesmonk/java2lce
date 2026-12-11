@@ -99,6 +99,33 @@ public final class LceCodec extends ChannelDuplexHandler {
             this.stream = null;
         }
         if (this.toJava != null) this.toJava.release();
+        if (this.pendingAbort != null) {
+            this.pendingAbort.release();
+            this.pendingAbort = null;
+        }
+    }
+
+    // ------------------------------------------------------------------ digging
+
+    private static final long ABORT_HOLD_MS = 120;
+    /** An "abort digging" packet (LCE) held back for a moment, see handleClientPacket. */
+    private ByteBuf pendingAbort;
+    private int abortX, abortY, abortZ;
+
+    /** Sends the held abort now (into out, to keep the order, or on its own when out is null). */
+    private void flushAbort(final ChannelHandlerContext ctx, final ByteBuf out) {
+        final ByteBuf abort = this.pendingAbort;
+        if (abort == null) return;
+        this.pendingAbort = null;
+        if (out != null) {
+            out.writeInt(abort.readableBytes());
+            out.writeBytes(abort);
+            abort.release();
+        } else if (this.state == State.PLAY && ctx.channel().isActive()) {
+            toServer(ctx, abort);
+        } else {
+            abort.release();
+        }
     }
 
     // ================================================================== server -> proxy
@@ -762,7 +789,34 @@ public final class LceCodec extends ChannelDuplexHandler {
                 return;
             }
         }
+        if (this.pendingAbort != null) {
+            if (id == 0x0E && packet.readableBytes() >= 10 && packet.getByte(packet.readerIndex()) == 0
+                    && packet.getInt(packet.readerIndex() + 1) == this.abortX && packet.getUnsignedByte(packet.readerIndex() + 5) == this.abortY
+                    && packet.getInt(packet.readerIndex() + 6) == this.abortZ) {
+                // The Java client aborts and starts again right away when the item in its hand changed (the server sends
+                // the tool again after every block). The server answers an abort by sending the block back, which showed
+                // a broken block again for a moment: the abort is not sent when the same block is started again.
+                this.pendingAbort.release();
+                this.pendingAbort = null;
+                if (this.config.debug()) Logger.LOGGER.info("[LCE] dig: abort of the block that is started again dropped");
+            } else if (id != 0x0A && id != 0x0B && id != 0x0C && id != 0x0D && id != 0x00 && id != 0x12) {
+                flushAbort(ctx, out); // keep the order
+            }
+        }
         final ByteBuf lce = this.toLce.translate(id, packet);
+        if (lce != null && id == 0x0E && lce.readableBytes() >= 11 && lce.getByte(lce.readerIndex() + 1) == 1) {
+            // an abort: hold it back for a moment
+            flushAbort(ctx, out);
+            this.pendingAbort = lce;
+            this.abortX = lce.getInt(lce.readerIndex() + 2);
+            this.abortY = lce.getUnsignedByte(lce.readerIndex() + 6);
+            this.abortZ = lce.getInt(lce.readerIndex() + 7);
+            final ByteBuf held = lce;
+            ctx.executor().schedule(() -> {
+                if (this.pendingAbort == held) flushAbort(ctx, null);
+            }, ABORT_HOLD_MS, TimeUnit.MILLISECONDS);
+            return;
+        }
         if (this.config.debug() && id != 0x0A && id != 0x0B && id != 0x0C && id != 0x0D && id != 0x00) {
             Logger.LOGGER.info("[LCE] client 0x" + Integer.toHexString(id) + (lce == null ? " dropped" : " -> LCE " + ByteBufUtil.hexDump(lce, lce.readerIndex(), Math.min(lce.readableBytes(), 48))));
         }
