@@ -679,7 +679,7 @@ public final class LceCodec extends ChannelDuplexHandler {
         return ((long) x & 0x3FFFFFFL) << 38 | ((long) z & 0x3FFFFFFL) << 12 | (y & 0xFFF);
     }
     private static final long BLOCK_ACK_MAX_MS = 2500;
-    private static final long ACK_GRACE_MS = 700;
+    private static final long ACK_GRACE_MS = 1500;
     private Runnable pendingBlockAck;
     private ChannelHandlerContext ctx;
 
