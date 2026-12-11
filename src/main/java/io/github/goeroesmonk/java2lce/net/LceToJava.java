@@ -676,7 +676,21 @@ public final class LceToJava {
                         debugLog("door in chunk update " + ((xc << 4) + x) + " " + y + " " + ((zc << 4) + z) + " id " + block + " data " + (data & 0xF));
                     }
                 }
-                if (count > 0 && sameLevel(levelIdx)) {
+                if (count > 0 && count <= 8 && sameLevel(levelIdx)) {
+                    // A few blocks: as single block changes, so they are handled like them (a block that is sent back after the
+                    // client broke it, doors, the confirmation of a click).
+                    for (int r : records) {
+                        final ByteBuf b = pkt(0x35);
+                        final int bx = (xc << 4) + ((r >>> 28) & 15), bz = (zc << 4) + ((r >>> 24) & 15);
+                        b.writeInt(bx);
+                        b.writeByte((r >>> 16) & 0xFF);
+                        b.writeInt(bz);
+                        b.writeShort((r >>> 4) & 0xFFF);
+                        b.writeByte(r & 0xF);
+                        if (this.debug) debugLog("block change (in a chunk update) " + bx + " " + ((r >>> 16) & 0xFF) + " " + bz + " id " + ((r >>> 4) & 0xFFF) + " data " + (r & 0xF));
+                        out.add(b);
+                    }
+                } else if (count > 0 && sameLevel(levelIdx)) {
                     final ByteBuf b = pkt(0x34);
                     b.writeInt(xc);
                     b.writeInt(zc);
