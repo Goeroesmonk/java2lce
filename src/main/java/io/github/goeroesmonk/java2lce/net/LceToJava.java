@@ -293,7 +293,7 @@ public final class LceToJava {
                 if (this.debug) {
                     debugLog("Server position " + b.getDouble(1) + " " + b.getDouble(17) + " " + b.getDouble(25) + (this.riding >= 0 ? " (riding)" : "")
                             + (this.clientMoved ? ", client was at " + this.clientX + " " + this.clientY + " " + this.clientZ : "")
-                            + ", server blocks (x-1..x+1 per row, z-1 / z / z+1):" + blocksAround(b.getDouble(1), b.getDouble(17), b.getDouble(25)));
+                            + ", server blocks id:data (x-1..x+1, rows z-1 | z | z+1):" + blocksAround(b.getDouble(1), b.getDouble(17), b.getDouble(25)));
                 }
                 final boolean spawnPosition = this.expectSpawn;
                 if (this.expectSpawn) {
@@ -672,6 +672,9 @@ public final class LceToJava {
                     final int data = dataAllZero ? 0 : in.readUnsignedByte();
                     final int x = (xzAndFlag >> 12) & 15, z = (xzAndFlag >> 8) & 15;
                     records[i] = (x << 28) | (z << 24) | (y << 16) | ((block & 0xFFF) << 4) | (data & 0xF);
+                    if (this.debug && (block == 64 || block == 71)) {
+                        debugLog("door in chunk update " + ((xc << 4) + x) + " " + y + " " + ((zc << 4) + z) + " id " + block + " data " + (data & 0xF));
+                    }
                 }
                 if (count > 0 && sameLevel(levelIdx)) {
                     final ByteBuf b = pkt(0x34);
@@ -689,6 +692,7 @@ public final class LceToJava {
                 final int z = in.readInt();
                 final int block = in.readShort() & 0xFFFF;
                 final int dataLevel = in.readUnsignedByte();
+                if (this.debug && (block == 64 || block == 71)) debugLog("door block change " + x + " " + y + " " + z + " id " + block + " data " + (dataLevel & 0xF));
                 if (sameLevel((dataLevel >> 4) & 0xF)) {
                     final ByteBuf b = pkt(0x35);
                     b.writeInt(x);
@@ -1515,6 +1519,7 @@ public final class LceToJava {
     private final java.util.Set<Long> loadedChunks = new java.util.HashSet<>();
     /** debug only: the block ids of the chunks as the server sent them (y * 256 + z * 16 + x) */
     private final java.util.Map<Long, byte[]> debugBlocks = new java.util.HashMap<>();
+    private int debugYs = 256;
 
     /** debug only: what the server has around a position (block ids, 3 x 3 columns from y-1 to y+2). */
     private String blocksAround(final double px, final double py, final double pz) {
@@ -1528,7 +1533,12 @@ public final class LceToJava {
                     final int x = bx + dx, z = bz + dz, y = by + dy;
                     final byte[] c = this.debugBlocks.get(chunkKey(x >> 4, z >> 4));
                     final int i = y * 256 + (z & 15) * 16 + (x & 15);
-                    sb.append(' ').append(c == null || y < 0 || i >= c.length ? "?" : String.valueOf(c[i] & 0xFF));
+                    if (c == null || y < 0 || i >= c.length) {
+                        sb.append(" ?");
+                    } else {
+                        final int d = ChunkConverter.dataAt(c, this.debugYs, x & 15, z & 15, y);
+                        sb.append(' ').append(c[i] & 0xFF).append(c[i] == 0 ? "" : ":" + d);
+                    }
                 }
             }
         }
@@ -1611,7 +1621,10 @@ public final class LceToJava {
                                final int size, final byte[] compressed, final List<ByteBuf> out) throws Exception {
         final byte[] data = size == 0 ? new byte[0] : ChunkConverter.decompress(compressed);
         if (full) {
-            if (this.debug) this.debugBlocks.put(chunkKey(x >> 4, z >> 4), java.util.Arrays.copyOf(data, Math.min(data.length, ys * 256)));
+            if (this.debug) {
+                this.debugBlocks.put(chunkKey(x >> 4, z >> 4), data.clone());
+                this.debugYs = ys;
+            }
             out.add(ChunkConverter.fullChunk(this.alloc, x >> 4, z >> 4, ys, data, this.dimension == 0));
             this.loadedChunks.add(chunkKey(x >> 4, z >> 4));
             if (this.spawnPosition != null) checkSpawn(out, false);

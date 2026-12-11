@@ -143,6 +143,17 @@ public final class ChunkConverter {
      * LCE nibble block -> 1.6.4 per-section nibble arrays for the sections in mask.
      * 1.6.4 index: (y&15)<<8 | z<<4 | x, byte = index >> 1, low nibble when index is even.
      */
+    /** The data (meta) nibble of a block in the LCE chunk data, -1 if it is not there (debug log). */
+    public static int dataAt(final byte[] buf, final int ys, final int x, final int z, final int y) {
+        final int lowerSpan = Math.min(ys, SECTION_HEIGHT);
+        final int upperSpan = Math.max(0, ys - SECTION_HEIGHT);
+        final int off = 256 * ys;
+        final int idx = y < SECTION_HEIGHT ? off + ((x * 16 + z) * (lowerSpan / 2)) + (y >> 1)
+                : off + 256 * (lowerSpan / 2) + ((x * 16 + z) * (upperSpan / 2)) + ((y - SECTION_HEIGHT) >> 1);
+        if (idx < 0 || idx >= buf.length) return -1;
+        return (y & 1) == 0 ? buf[idx] & 0x0F : (buf[idx] >> 4) & 0x0F;
+    }
+
     private static int writeNibbles(final byte[] buf, final int off, final int lowerSpan, final int upperSpan, final int lowerNibbles,
                                     final int ys, final int mask, final byte[] raw, int p, final int fill) {
         for (int s = 0; s < 16; s++) {
