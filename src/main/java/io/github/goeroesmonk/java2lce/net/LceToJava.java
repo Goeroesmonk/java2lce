@@ -692,7 +692,7 @@ public final class LceToJava {
                 final int z = in.readInt();
                 final int block = in.readShort() & 0xFFFF;
                 final int dataLevel = in.readUnsignedByte();
-                if (this.debug && (block == 64 || block == 71)) debugLog("door block change " + x + " " + y + " " + z + " id " + block + " data " + (dataLevel & 0xF));
+                if (this.debug) debugLog((block == 64 || block == 71 ? "door " : "") + "block change " + x + " " + y + " " + z + " id " + block + " data " + (dataLevel & 0xF));
                 if (sameLevel((dataLevel >> 4) & 0xF)) {
                     final ByteBuf b = pkt(0x35);
                     b.writeInt(x);

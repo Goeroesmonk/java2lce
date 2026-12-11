@@ -383,7 +383,7 @@ public final class LceCodec extends ChannelDuplexHandler {
     private boolean retryScheduled;
     private static final java.util.BitSet NOISY = new java.util.BitSet(256);
     static {
-        for (int id : new int[]{0x00, 0x04, 0x18, 0x1c, 0x1d, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x28, 0x2c, 0x33, 0x35}) NOISY.set(id);
+        for (int id : new int[]{0x00, 0x04, 0x18, 0x1c, 0x1d, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x28, 0x2c, 0x33}) NOISY.set(id);
     }
     private boolean skinDone;
     /** Our signed Mojang textures (value, signature) for our own player list entry, or null. */
