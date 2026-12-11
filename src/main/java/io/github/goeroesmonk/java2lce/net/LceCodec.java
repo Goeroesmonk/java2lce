@@ -600,9 +600,18 @@ public final class LceCodec extends ChannelDuplexHandler {
                 }, doorTop ? DOOR_TOP_DELAY_MS : SIGN_EDITOR_DELAY_MS, TimeUnit.MILLISECONDS);
                 return;
             }
-            final boolean ackNow = this.pendingBlockAck != null && (id == 0x35 || id == 0x34) && updatesTarget(id, framed);
+            final int ackMatch = this.pendingBlockAck != null && (id == 0x35 || id == 0x34) ? updateMatch(id, framed) : 0;
             ctx.fireChannelRead(framed);
-            if (ackNow) runBlockAck(); // the update of the clicked block is there now
+            if (ackMatch == 2) {
+                runBlockAck(); // the update of the clicked / placed block is there now
+            } else if (ackMatch == 1) {
+                // Only the block that was clicked on has been updated (the server sends it first, then the block placed
+                // against it): confirming now made the client take its placed block back until the real one arrived.
+                final Runnable pending = this.pendingBlockAck;
+                ctx.executor().schedule(() -> {
+                    if (this.pendingBlockAck == pending) runBlockAck();
+                }, ACK_GRACE_MS, TimeUnit.MILLISECONDS);
+            }
         } finally {
             packet.release();
         }
@@ -629,6 +638,7 @@ public final class LceCodec extends ChannelDuplexHandler {
         return ((long) x & 0x3FFFFFFL) << 38 | ((long) z & 0x3FFFFFFL) << 12 | (y & 0xFFF);
     }
     private static final long BLOCK_ACK_MAX_MS = 1000;
+    private static final long ACK_GRACE_MS = 150;
     private Runnable pendingBlockAck;
     private ChannelHandlerContext ctx;
 
@@ -676,25 +686,34 @@ public final class LceCodec extends ChannelDuplexHandler {
     }
 
     /** Does this 1.6.4 block change (0x35) / multi block change (0x34) update a block the confirmation waits for? */
-    private boolean updatesTarget(final int id, final ByteBuf framed) {
+    /**
+     * 0 = the update is not for the click, 1 = it is for the clicked block only (a block that was placed against it can still
+     * follow), 2 = it is the block the click changes (the placed block, the dug block) or we do not know yet.
+     */
+    private int updateMatch(final int id, final ByteBuf framed) {
         final int[] t = this.ackTargets;
-        if (t == null) return true;
+        if (t == null) return 2;
         final ByteBuf b = framed.duplicate();
         Types.readVarInt(b); // length
         Types.readVarInt(b); // id
+        int best = 0;
         if (id == 0x35) {
             final int x = b.readInt(), y = b.readUnsignedByte(), z = b.readInt();
-            for (int i = 0; i < t.length; i += 3) if (t[i] == x && t[i + 1] == y && t[i + 2] == z) return true;
-            return false;
+            for (int i = 0; i < t.length; i += 3) {
+                if (t[i] == x && t[i + 1] == y && t[i + 2] == z) best = Math.max(best, i == 0 && t.length == 6 ? 1 : 2);
+            }
+            return best;
         }
         final int cx = b.readInt(), cz = b.readInt(), count = b.readShort();
         b.readInt(); // data size
         for (int n = 0; n < count; n++) {
             final int rec = b.readInt();
             final int x = (cx << 4) + ((rec >>> 28) & 15), z = (cz << 4) + ((rec >>> 24) & 15), y = (rec >>> 16) & 0xFF;
-            for (int i = 0; i < t.length; i += 3) if (t[i] == x && t[i + 1] == y && t[i + 2] == z) return true;
+            for (int i = 0; i < t.length; i += 3) {
+                if (t[i] == x && t[i + 1] == y && t[i + 2] == z) best = Math.max(best, i == 0 && t.length == 6 ? 1 : 2);
+            }
         }
-        return false;
+        return best;
     }
     private static final long SIGN_EDITOR_DELAY_MS = 200;
 
