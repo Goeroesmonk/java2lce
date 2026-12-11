@@ -60,7 +60,17 @@ public final class JavaToLce {
             } else if (this.ids.tpQuick) {
                 return null; // moves from before the client got the correction
             } else if (this.ids.tpHold) {
-                return null; // chunks are not there yet: the client is falling
+                // The chunks are not there yet: the client falls (or walks off). The LCE server only sends the chunks of a
+                // new position after it accepted a move there, so tell it the player stands at the teleport position.
+                final ByteBuf b = pkt(0x0D);
+                b.writeDouble(this.ids.tpX);
+                b.writeDouble(this.ids.tpY);
+                b.writeDouble(this.ids.tpY + 1.62);
+                b.writeDouble(this.ids.tpZ);
+                b.writeFloat(this.ids.clientYaw);
+                b.writeFloat(this.ids.clientPitch);
+                b.writeByte(1); // on the ground
+                return b;
             } else if (Math.abs(in.getDouble(in.readerIndex()) - this.ids.tpX) < 3 // near it: the player may be walking already
                     && Math.abs(in.getDouble(in.readerIndex() + 8) - this.ids.tpY) < 3
                     && Math.abs(in.getDouble(in.readerIndex() + 24) - this.ids.tpZ) < 3) {
