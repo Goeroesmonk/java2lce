@@ -291,7 +291,9 @@ public final class LceToJava {
                 copy(in, one, id, "ddddffb");
                 final ByteBuf b = one.get(0);
                 if (this.debug) {
-                    debugLog("Server position " + b.getDouble(1) + " " + b.getDouble(17) + " " + b.getDouble(25) + (this.riding >= 0 ? " (riding)" : ""));
+                    debugLog("Server position " + b.getDouble(1) + " " + b.getDouble(17) + " " + b.getDouble(25) + (this.riding >= 0 ? " (riding)" : "")
+                            + (this.clientMoved ? ", client was at " + this.clientX + " " + this.clientY + " " + this.clientZ : "")
+                            + ", server blocks (x-1..x+1 per row, z-1 / z / z+1):" + blocksAround(b.getDouble(1), b.getDouble(17), b.getDouble(25)));
                 }
                 final boolean spawnPosition = this.expectSpawn;
                 if (this.expectSpawn) {
@@ -1511,6 +1513,27 @@ public final class LceToJava {
      */
     private static final long SPAWN_CHECK_MS = 5000;
     private final java.util.Set<Long> loadedChunks = new java.util.HashSet<>();
+    /** debug only: the block ids of the chunks as the server sent them (y * 256 + z * 16 + x) */
+    private final java.util.Map<Long, byte[]> debugBlocks = new java.util.HashMap<>();
+
+    /** debug only: what the server has around a position (block ids, 3 x 3 columns from y-1 to y+2). */
+    private String blocksAround(final double px, final double py, final double pz) {
+        final int bx = (int) Math.floor(px), by = (int) Math.floor(py), bz = (int) Math.floor(pz);
+        final StringBuilder sb = new StringBuilder();
+        for (int dy = 2; dy >= -1; dy--) {
+            sb.append(" y").append(by + dy).append(":");
+            for (int dz = -1; dz <= 1; dz++) {
+                sb.append(dz == -1 ? " " : " |");
+                for (int dx = -1; dx <= 1; dx++) {
+                    final int x = bx + dx, z = bz + dz, y = by + dy;
+                    final byte[] c = this.debugBlocks.get(chunkKey(x >> 4, z >> 4));
+                    final int i = y * 256 + (z & 15) * 16 + (x & 15);
+                    sb.append(' ').append(c == null || y < 0 || i >= c.length ? "?" : String.valueOf(c[i] & 0xFF));
+                }
+            }
+        }
+        return sb.toString();
+    }
     private boolean expectSpawn = true;
     private ByteBuf spawnPosition;
     private long spawnWaitMs = 1000;
@@ -1588,6 +1611,7 @@ public final class LceToJava {
                                final int size, final byte[] compressed, final List<ByteBuf> out) throws Exception {
         final byte[] data = size == 0 ? new byte[0] : ChunkConverter.decompress(compressed);
         if (full) {
+            if (this.debug) this.debugBlocks.put(chunkKey(x >> 4, z >> 4), java.util.Arrays.copyOf(data, Math.min(data.length, ys * 256)));
             out.add(ChunkConverter.fullChunk(this.alloc, x >> 4, z >> 4, ys, data, this.dimension == 0));
             this.loadedChunks.add(chunkKey(x >> 4, z >> 4));
             if (this.spawnPosition != null) checkSpawn(out, false);
