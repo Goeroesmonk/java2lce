@@ -103,6 +103,11 @@ public final class LceCodec extends ChannelDuplexHandler {
             this.pendingAbort.release();
             this.pendingAbort = null;
         }
+        for (final HeldChange h : this.heldChanges.values()) {
+            h.timer.cancel(false);
+            h.packet.release();
+        }
+        this.heldChanges.clear();
     }
 
     // ------------------------------------------------------------------ digging
@@ -540,11 +545,46 @@ public final class LceCodec extends ChannelDuplexHandler {
             // Via reads the packet id as a VarInt, pre-netty ids are one unsigned byte
             final int id = packet.readUnsignedByte();
             final boolean doorTop = id == 0x35 && isDoorTop(packet);
+            long changeKey = 0;
+            boolean changeAir = false;
+            if (id == 0x35 && packet.readableBytes() >= 12) {
+                final int ri = packet.readerIndex();
+                changeKey = blockKey(packet.getInt(ri), packet.getUnsignedByte(ri + 4), packet.getInt(ri + 5));
+                changeAir = packet.getShort(ri + 9) == 0;
+            }
             final int idLen = id >= 0x80 ? 2 : 1;
             final ByteBuf framed = ctx.alloc().buffer(packet.readableBytes() + idLen + 5);
             Types.writeVarInt(framed, packet.readableBytes() + idLen);
             Types.writeVarInt(framed, id);
             framed.writeBytes(packet);
+            if (id == 0x35) {
+                final HeldChange old = this.heldChanges.remove(changeKey);
+                if (old != null) {
+                    old.timer.cancel(false);
+                    old.packet.release();
+                }
+                final Long stopAt = this.stopped.get(changeKey);
+                if (!changeAir && stopAt != null && System.currentTimeMillis() - stopAt < STOP_WINDOW_MS) {
+                    // The client broke this block and the server did not (yet): it sends the block back, and breaks it a
+                    // moment later. Java clients showed the block again for that moment. Hold the old block back, an air
+                    // update in the meantime replaces it.
+                    final long key = changeKey;
+                    final HeldChange held = new HeldChange(framed);
+                    held.timer = ctx.executor().schedule(() -> {
+                        if (this.heldChanges.get(key) == held) {
+                            this.heldChanges.remove(key);
+                            if (ctx.channel().isActive() && this.state == State.PLAY) {
+                                ctx.fireChannelRead(held.packet);
+                            } else {
+                                held.packet.release();
+                            }
+                        }
+                    }, HOLD_BLOCK_MS, TimeUnit.MILLISECONDS);
+                    this.heldChanges.put(key, held);
+                    if (this.config.debug()) Logger.LOGGER.info("[LCE] dig: block that comes back held for a moment");
+                    return;
+                }
+            }
             if (doorTop || id == 0x85) {
                 // Sign editor (0x85): the LCE server opens it before it sends the placed sign block, and newer clients
                 // close a sign editor right away when there is no sign. Hand it over after the block.
@@ -569,6 +609,25 @@ public final class LceCodec extends ChannelDuplexHandler {
     }
 
     private static final long DOOR_TOP_DELAY_MS = 120;
+    private static final long STOP_WINDOW_MS = 1500;
+    private static final long HOLD_BLOCK_MS = 700;
+
+    private static final class HeldChange {
+        final ByteBuf packet;
+        java.util.concurrent.ScheduledFuture<?> timer;
+
+        HeldChange(final ByteBuf packet) {
+            this.packet = packet;
+        }
+    }
+
+    /** Blocks the client finished breaking (key -> time), and block updates held back for them. */
+    private final java.util.Map<Long, Long> stopped = new java.util.HashMap<>();
+    private final java.util.Map<Long, HeldChange> heldChanges = new java.util.HashMap<>();
+
+    private static long blockKey(final int x, final int y, final int z) {
+        return ((long) x & 0x3FFFFFFL) << 38 | ((long) z & 0x3FFFFFFL) << 12 | (y & 0xFFF);
+    }
     private static final long BLOCK_ACK_MAX_MS = 1000;
     private Runnable pendingBlockAck;
     private ChannelHandlerContext ctx;
@@ -779,6 +838,12 @@ public final class LceCodec extends ChannelDuplexHandler {
             this.toJava.edge.playerAt(this.toJava.dimension, packet.getDouble(r), packet.getDouble(r + 24), b -> toVia(ctx, b));
         }
         if (this.pendingBlockAck != null && this.ackTargets == null && (id == 0x0F || id == 0x0E)) ackTargetsFrom(id, packet);
+        if (id == 0x0E && packet.readableBytes() >= 10 && packet.getByte(packet.readerIndex()) == 2) {
+            final int ri = packet.readerIndex();
+            final long now = System.currentTimeMillis();
+            this.stopped.values().removeIf(t -> now - t > STOP_WINDOW_MS);
+            this.stopped.put(blockKey(packet.getInt(ri + 1), packet.getUnsignedByte(ri + 5), packet.getInt(ri + 6)), now);
+        }
         if (id == 0xFF && !this.goodbyeSent) {
             writeGoodbye(ctx, out); // leaving: the goodbye message goes first...
             if (out.isReadable()) {
