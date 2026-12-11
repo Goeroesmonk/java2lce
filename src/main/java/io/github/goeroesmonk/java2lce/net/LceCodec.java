@@ -621,9 +621,9 @@ public final class LceCodec extends ChannelDuplexHandler {
 
     private static final long DOOR_TOP_DELAY_MS = 120;
     private static final long STOP_WINDOW_MS = 1500;
-    private static final long HOLD_BLOCK_MS = 1400;
+    private static final long HOLD_BLOCK_MS = 2200;
     private static final long STOP_RETRY_MS = 150;
-    private static final int STOP_RETRIES = 8;
+    private static final int STOP_RETRIES = 12;
 
     private static final class HeldChange {
         final ByteBuf packet;
@@ -678,7 +678,7 @@ public final class LceCodec extends ChannelDuplexHandler {
     private static long blockKey(final int x, final int y, final int z) {
         return ((long) x & 0x3FFFFFFL) << 38 | ((long) z & 0x3FFFFFFL) << 12 | (y & 0xFFF);
     }
-    private static final long BLOCK_ACK_MAX_MS = 1000;
+    private static final long BLOCK_ACK_MAX_MS = 2500;
     private static final long ACK_GRACE_MS = 700;
     private Runnable pendingBlockAck;
     private ChannelHandlerContext ctx;
