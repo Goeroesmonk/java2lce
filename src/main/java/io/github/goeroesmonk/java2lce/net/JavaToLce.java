@@ -126,9 +126,11 @@ public final class JavaToLce {
                 final int slot = in.readShort();
                 b.writeByte(window);
                 b.writeShort(slot);
-                b.writeByte(in.readByte());
+                final int button = in.readByte();
+                b.writeByte(button);
                 b.writeShort(in.readShort());
-                b.writeByte(in.readByte());
+                final int clickType = in.readByte();
+                b.writeByte(clickType);
                 if ((window == 0 && slot >= 0 && slot <= 4) || (window == this.ids.craftingWindow && slot >= 0 && slot <= 9)) {
                     // The LCE server never sends the crafting result slot (its clients work it out themselves, newer Java
                     // clients don't). Claim a wrong item: the server still does the click, then sends the whole window
@@ -140,7 +142,12 @@ public final class JavaToLce {
                     } finally {
                         ignored.release();
                     }
-                    if (clickedNothing) {
+                    if (clickType == 5 && (button & 3) != 2) {
+                        // Dragging items over slots (start / add slot): the server answers these with nothing, so nothing is
+                        // claimed. A wrong claim made it throw away the rest of the drag (it waits for our confirmation first),
+                        // so the items never reached the grid. Only the end of the drag asks for the whole window.
+                        b.writeShort(-1);
+                    } else if (clickedNothing) {
                         b.writeShort(1).writeByte(1).writeShort(0).writeShort(-1); // stone
                     } else {
                         b.writeShort(-1);
