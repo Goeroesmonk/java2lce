@@ -104,6 +104,8 @@ public final class LceCodec extends ChannelDuplexHandler {
             this.pendingAbort = null;
         }
         cancelStopRetry();
+        this.acks.clear();
+        this.ackForNextPacket = null;
         for (final HeldChange h : this.heldChanges.values()) {
             h.timer.cancel(false);
             h.packet.release();
@@ -558,6 +560,7 @@ public final class LceCodec extends ChannelDuplexHandler {
             Types.writeVarInt(framed, packet.readableBytes() + idLen);
             Types.writeVarInt(framed, id);
             framed.writeBytes(packet);
+            if (id == 0x35 && !doorTop) noteBlockUpdate(changeKey, changeAir);
             if (id == 0x35) {
                 if (changeAir && this.retryStop != null && this.retryKey == changeKey) cancelStopRetry();
                 final HeldChange old = this.heldChanges.remove(changeKey);
@@ -602,18 +605,9 @@ public final class LceCodec extends ChannelDuplexHandler {
                 }, doorTop ? DOOR_TOP_DELAY_MS : SIGN_EDITOR_DELAY_MS, TimeUnit.MILLISECONDS);
                 return;
             }
-            final int ackMatch = this.pendingBlockAck != null && (id == 0x35 || id == 0x34) ? updateMatch(id, framed) : 0;
+            if (id == 0x34) noteChunkUpdate(framed);
             ctx.fireChannelRead(framed);
-            if (ackMatch == 2) {
-                runBlockAck(); // the update of the clicked / placed block is there now
-            } else if (ackMatch == 1) {
-                // Only the block that was clicked on has been updated (the server sends it first, then the block placed
-                // against it): confirming now made the client take its placed block back until the real one arrived.
-                final Runnable pending = this.pendingBlockAck;
-                ctx.executor().schedule(() -> {
-                    if (this.pendingBlockAck == pending) runBlockAck();
-                }, ACK_GRACE_MS, TimeUnit.MILLISECONDS);
-            }
+            if (id == 0x35 || id == 0x34) flushAcks(); // after the update: the client has the server's block then
         } finally {
             packet.release();
         }
@@ -680,82 +674,132 @@ public final class LceCodec extends ChannelDuplexHandler {
     }
     private static final long BLOCK_ACK_MAX_MS = 2500;
     private static final long ACK_GRACE_MS = 1500;
-    private Runnable pendingBlockAck;
     private ChannelHandlerContext ctx;
 
-    /** Blocks the pending confirmation waits for (x, y, z, ...), null = not known yet (any block update). */
-    private int[] ackTargets;
+    /**
+     * A click the client waits for a confirmation of. The client predicts what a click does (a broken block, a placed
+     * block, an open door) and, when it gets the confirmation, shows the last block the server sent for it, or the old
+     * block when the server sent nothing yet. A confirmation also counts for every older click, so it may only be sent when
+     * the server answered all of them.
+     */
+    private static final class PendingAck {
+        static final int UNKNOWN = 0, NOTHING = 1, PLACE = 2, START = 3, FINISH = 4;
+        final Runnable ack;
+        final long deadline;
+        int kind = UNKNOWN;
+        long clicked, placed;
+        boolean done, clickedSeen;
 
-    /** Called on the event loop by {@link DelayedBlockAck}: a newer confirmation covers the older ones. */
-    void queueBlockAck(final Runnable ack) {
-        final boolean scheduled = this.pendingBlockAck != null;
-        this.pendingBlockAck = ack;
-        this.ackTargets = null; // the client packet that caused it comes next (see handleClientPacket)
-        if (!scheduled && this.ctx != null) {
-            this.ctx.executor().schedule(() -> {
-                if (this.pendingBlockAck != null) runBlockAck();
-            }, BLOCK_ACK_MAX_MS, TimeUnit.MILLISECONDS);
+        PendingAck(final Runnable ack, final long deadline) {
+            this.ack = ack;
+            this.deadline = deadline;
         }
     }
 
-    private void runBlockAck() {
-        final Runnable ack = this.pendingBlockAck;
-        this.pendingBlockAck = null;
-        this.ackTargets = null;
-        ack.run();
+    private final java.util.ArrayDeque<PendingAck> acks = new java.util.ArrayDeque<>();
+    /** The confirmation whose client packet comes next (see handleClientPacket). */
+    private PendingAck ackForNextPacket;
+
+    /** Called on the event loop by {@link DelayedBlockAck}. */
+    void queueBlockAck(final Runnable ack) {
+        final PendingAck p = new PendingAck(ack, System.currentTimeMillis() + BLOCK_ACK_MAX_MS);
+        this.acks.add(p);
+        this.ackForNextPacket = p;
+        if (this.ctx != null) this.ctx.executor().schedule(this::flushAcks, BLOCK_ACK_MAX_MS + 20, TimeUnit.MILLISECONDS);
     }
 
-    /** The 1.6.4 client packet that came with a confirmation: which blocks to wait for, or confirm at once. */
-    private void ackTargetsFrom(final int id, final ByteBuf p) {
+    /** Sends the newest confirmation whose click and all older clicks are answered (or waited for long enough). */
+    private void flushAcks() {
+        final long now = System.currentTimeMillis();
+        PendingAck last = null;
+        while (!this.acks.isEmpty()) {
+            final PendingAck p = this.acks.peek();
+            if (!p.done && now < p.deadline) break;
+            this.acks.poll();
+            if (p == this.ackForNextPacket) this.ackForNextPacket = null;
+            last = p;
+        }
+        if (last != null) last.ack.run();
+    }
+
+    /** The 1.6.4 client packet that came with a confirmation: what it waits for. */
+    private void classifyAck(final PendingAck a, final int id, final ByteBuf p) {
         final int r = p.readerIndex();
+        a.kind = PendingAck.NOTHING;
         if (id == 0x0F && p.readableBytes() >= 11) { // use item (on a block)
             final int x = p.getInt(r), y = p.getUnsignedByte(r + 4), z = p.getInt(r + 5), face = p.getUnsignedByte(r + 9);
-            if (face == 255) {
-                runBlockAck(); // eating, a bow, ...: no block change
+            if (face == 255) { // eating, a bow, ...: no block change
+                a.done = true;
                 return;
             }
             final int dx = face == 4 ? -1 : face == 5 ? 1 : 0, dy = face == 0 ? -1 : face == 1 ? 1 : 0, dz = face == 2 ? -1 : face == 3 ? 1 : 0;
-            this.ackTargets = new int[]{x, y, z, x + dx, y + dy, z + dz};
+            a.kind = PendingAck.PLACE;
+            a.clicked = blockKey(x, y, z);
+            a.placed = blockKey(x + dx, y + dy, z + dz);
         } else if (id == 0x0E && p.readableBytes() >= 11) { // dig
             final int status = p.getUnsignedByte(r);
-            if (status != 0 && status != 2) {
-                runBlockAck(); // drop item, release use item, ...
-                return;
+            final long key = blockKey(p.getInt(r + 1), p.getUnsignedByte(r + 5), p.getInt(r + 6));
+            if (status == 0) {
+                a.kind = PendingAck.START;
+                a.clicked = key;
+            } else if (status == 2) {
+                a.kind = PendingAck.FINISH;
+                a.clicked = key;
+            } else if (status == 1) {
+                // stopped digging: the start of that block is not waiting for anything any more
+                for (final PendingAck o : this.acks) if (o.kind == PendingAck.START && o.clicked == key) o.done = true;
             }
-            this.ackTargets = new int[]{p.getInt(r + 1), p.getUnsignedByte(r + 5), p.getInt(r + 6)};
+        }
+        a.done = a.kind == PendingAck.NOTHING;
+    }
+
+    /** A block update from the server (before it goes to the client): which clicks it answers. */
+    private void noteBlockUpdate(final long key, final boolean air) {
+        for (final PendingAck a : this.acks) {
+            if (a.done) continue;
+            switch (a.kind) {
+                case PendingAck.PLACE -> {
+                    if (key == a.placed) {
+                        a.done = true;
+                    } else if (key == a.clicked && !a.clickedSeen) {
+                        // A door, a lever, ... change the clicked block only. When something was placed the server sends the
+                        // clicked block first and the placed block after it, sometimes a second later.
+                        a.clickedSeen = true;
+                        if (this.ctx != null) this.ctx.executor().schedule(() -> {
+                            a.done = true;
+                            flushAcks();
+                        }, ACK_GRACE_MS, TimeUnit.MILLISECONDS);
+                    }
+                }
+                case PendingAck.START -> {
+                    if (key == a.clicked) a.done = true;
+                }
+                case PendingAck.FINISH -> {
+                    // only air answers it: an old block means the server has not broken it yet (see retryStop)
+                    if (key == a.clicked && air) {
+                        a.done = true;
+                        for (final PendingAck o : this.acks) if (o.kind == PendingAck.START && o.clicked == key) o.done = true;
+                    }
+                }
+                default -> {
+                }
+            }
         }
     }
 
-    /** Does this 1.6.4 block change (0x35) / multi block change (0x34) update a block the confirmation waits for? */
-    /**
-     * 0 = the update is not for the click, 1 = it is for the clicked block only (a block that was placed against it can still
-     * follow), 2 = it is the block the click changes (the placed block, the dug block) or we do not know yet.
-     */
-    private int updateMatch(final int id, final ByteBuf framed) {
-        final int[] t = this.ackTargets;
-        if (t == null) return 2;
+    private void noteChunkUpdate(final ByteBuf framed) {
+        if (this.acks.isEmpty()) return;
         final ByteBuf b = framed.duplicate();
         Types.readVarInt(b); // length
         Types.readVarInt(b); // id
-        int best = 0;
-        if (id == 0x35) {
-            final int x = b.readInt(), y = b.readUnsignedByte(), z = b.readInt();
-            for (int i = 0; i < t.length; i += 3) {
-                if (t[i] == x && t[i + 1] == y && t[i + 2] == z) best = Math.max(best, i == 0 && t.length == 6 ? 1 : 2);
-            }
-            return best;
-        }
         final int cx = b.readInt(), cz = b.readInt(), count = b.readShort();
         b.readInt(); // data size
         for (int n = 0; n < count; n++) {
             final int rec = b.readInt();
-            final int x = (cx << 4) + ((rec >>> 28) & 15), z = (cz << 4) + ((rec >>> 24) & 15), y = (rec >>> 16) & 0xFF;
-            for (int i = 0; i < t.length; i += 3) {
-                if (t[i] == x && t[i + 1] == y && t[i + 2] == z) best = Math.max(best, i == 0 && t.length == 6 ? 1 : 2);
-            }
+            noteBlockUpdate(blockKey((cx << 4) + ((rec >>> 28) & 15), (rec >>> 16) & 0xFF, (cz << 4) + ((rec >>> 24) & 15)), ((rec >>> 4) & 0xFFF) == 0);
         }
-        return best;
     }
+
     private static final long SIGN_EDITOR_DELAY_MS = 200;
 
     /**
@@ -897,7 +941,11 @@ public final class LceCodec extends ChannelDuplexHandler {
             final int r = packet.readerIndex();
             this.toJava.edge.playerAt(this.toJava.dimension, packet.getDouble(r), packet.getDouble(r + 24), b -> toVia(ctx, b));
         }
-        if (this.pendingBlockAck != null && this.ackTargets == null && (id == 0x0F || id == 0x0E)) ackTargetsFrom(id, packet);
+        if (this.ackForNextPacket != null && (id == 0x0F || id == 0x0E)) {
+            classifyAck(this.ackForNextPacket, id, packet);
+            this.ackForNextPacket = null;
+            ctx.executor().execute(this::flushAcks); // after this packet went to the server
+        }
         if (id == 0x0E && packet.readableBytes() >= 10 && packet.getByte(packet.readerIndex()) == 2) {
             final int ri = packet.readerIndex();
             final long now = System.currentTimeMillis();
