@@ -103,6 +103,7 @@ public final class LceCodec extends ChannelDuplexHandler {
             this.pendingAbort.release();
             this.pendingAbort = null;
         }
+        cancelStopRetry();
         for (final HeldChange h : this.heldChanges.values()) {
             h.timer.cancel(false);
             h.packet.release();
@@ -558,6 +559,7 @@ public final class LceCodec extends ChannelDuplexHandler {
             Types.writeVarInt(framed, id);
             framed.writeBytes(packet);
             if (id == 0x35) {
+                if (changeAir && this.retryStop != null && this.retryKey == changeKey) cancelStopRetry();
                 final HeldChange old = this.heldChanges.remove(changeKey);
                 if (old != null) {
                     old.timer.cancel(false);
@@ -619,7 +621,9 @@ public final class LceCodec extends ChannelDuplexHandler {
 
     private static final long DOOR_TOP_DELAY_MS = 120;
     private static final long STOP_WINDOW_MS = 1500;
-    private static final long HOLD_BLOCK_MS = 700;
+    private static final long HOLD_BLOCK_MS = 1400;
+    private static final long STOP_RETRY_MS = 150;
+    private static final int STOP_RETRIES = 8;
 
     private static final class HeldChange {
         final ByteBuf packet;
@@ -633,6 +637,43 @@ public final class LceCodec extends ChannelDuplexHandler {
     /** Blocks the client finished breaking (key -> time), and block updates held back for them. */
     private final java.util.Map<Long, Long> stopped = new java.util.HashMap<>();
     private final java.util.Map<Long, HeldChange> heldChanges = new java.util.HashMap<>();
+
+    /** The last "finished breaking" packet, sent again while the server has not broken the block. */
+    private ByteBuf retryStop;
+    private long retryKey;
+    private int retryCount;
+
+    private void cancelStopRetry() {
+        if (this.retryStop != null) {
+            this.retryStop.release();
+            this.retryStop = null;
+        }
+    }
+
+    private void startStopRetry(final ChannelHandlerContext ctx, final ByteBuf lce) {
+        cancelStopRetry();
+        final int ri = lce.readerIndex();
+        this.retryKey = blockKey(lce.getInt(ri + 2), lce.getUnsignedByte(ri + 6), lce.getInt(ri + 7));
+        final ByteBuf mine = lce.copy();
+        this.retryStop = mine;
+        this.retryCount = 0;
+        ctx.executor().schedule(() -> retryStop(ctx, mine), STOP_RETRY_MS, TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * The Java client finishes a block a little before the LCE server thinks it is done and the server drops that. Tell it
+     * again until it has broken the block (an air update, see toVia) or a new block was started.
+     */
+    private void retryStop(final ChannelHandlerContext ctx, final ByteBuf mine) {
+        if (this.retryStop != mine || this.state != State.PLAY || !ctx.channel().isActive()) return;
+        if (++this.retryCount > STOP_RETRIES) {
+            cancelStopRetry();
+            return;
+        }
+        if (this.config.debug()) Logger.LOGGER.info("[LCE] dig: block not broken yet, finish sent again (" + this.retryCount + ")");
+        toServer(ctx, mine.copy());
+        ctx.executor().schedule(() -> retryStop(ctx, mine), STOP_RETRY_MS, TimeUnit.MILLISECONDS);
+    }
 
     private static long blockKey(final int x, final int y, final int z) {
         return ((long) x & 0x3FFFFFFL) << 38 | ((long) z & 0x3FFFFFFL) << 12 | (y & 0xFFF);
@@ -900,6 +941,11 @@ public final class LceCodec extends ChannelDuplexHandler {
                 if (this.pendingAbort == held) flushAbort(ctx, null);
             }, ABORT_HOLD_MS, TimeUnit.MILLISECONDS);
             return;
+        }
+        if (id == 0x0E && lce != null && lce.readableBytes() >= 12) {
+            final int status = lce.getByte(lce.readerIndex() + 1);
+            if (status == 0) cancelStopRetry();
+            else if (status == 2) startStopRetry(ctx, lce);
         }
         if (this.config.debug() && id != 0x0A && id != 0x0B && id != 0x0C && id != 0x0D && id != 0x00) {
             Logger.LOGGER.info("[LCE] client 0x" + Integer.toHexString(id) + (lce == null ? " dropped" : " -> LCE " + ByteBufUtil.hexDump(lce, lce.readerIndex(), Math.min(lce.readableBytes(), 48))));
