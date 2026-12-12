@@ -181,6 +181,8 @@ public final class LceToJava {
             if (System.currentTimeMillis() - this.spawnAt > SPAWN_CHECK_MS) checkSpawn(list, true);
             else if (this.tpHold) checkSpawn(list, false); // after a teleport the chunks may be there already
         }
+        this.lastServerPacket = System.currentTimeMillis();
+        debugStatus();
         if (this.presence != null && this.playerEntityId != -1) this.presence.tick(line -> list.add(chat(line)));
         Runnable r;
         while ((r = this.before.poll()) != null) r.run();
@@ -653,6 +655,7 @@ public final class LceToJava {
                 if (!visible && (this.edge == null || !this.edge.drawsSea(this.dimension, cx, cz))) {
                     out.add(ChunkConverter.unloadChunk(this.alloc, cx, cz));
                     this.loadedChunks.remove(chunkKey(cx, cz));
+                    this.statChunksOut++;
                 }
             }
             case 0x33 -> blockRegion(in, out);
@@ -1531,6 +1534,30 @@ public final class LceToJava {
      */
     private static final long SPAWN_CHECK_MS = 5000;
     private final java.util.Set<Long> loadedChunks = new java.util.HashSet<>();
+    private int statChunksIn, statChunksOut;
+    private long statAt, lastServerPacket;
+
+    /** Debug: every 5 seconds a line with the chunks that came and went and where the client is. */
+    void debugStatus() {
+        if (!this.debug) return;
+        final long now = System.currentTimeMillis();
+        if (this.statAt == 0) this.statAt = now;
+        if (now - this.statAt < 5000) return;
+        final int cx = (int) Math.floor(this.clientX) >> 4, cz = (int) Math.floor(this.clientZ) >> 4;
+        int missing = 0;
+        for (int dx = -2; dx <= 2; dx++) {
+            for (int dz = -2; dz <= 2; dz++) {
+                if (!this.loadedChunks.contains(chunkKey(cx + dx, cz + dz))) missing++;
+            }
+        }
+        debugLog(String.format("status: client at %.1f %.1f %.1f (chunk %d %d), chunks +%d -%d in %ds, %d loaded, %d of 25 around the client missing, last server packet %dms ago%s",
+                this.clientX, this.clientY, this.clientZ, cx, cz, this.statChunksIn, this.statChunksOut, (now - this.statAt) / 1000,
+                this.loadedChunks.size(), missing, this.lastServerPacket == 0 ? -1 : now - this.lastServerPacket,
+                this.tpHold ? ", teleport hold" : ""));
+        this.statChunksIn = 0;
+        this.statChunksOut = 0;
+        this.statAt = now;
+    }
     /** debug only: the block ids of the chunks as the server sent them (y * 256 + z * 16 + x) */
     private final java.util.Map<Long, byte[]> debugBlocks = new java.util.HashMap<>();
     private int debugYs = 256;
@@ -1641,6 +1668,7 @@ public final class LceToJava {
             }
             out.add(ChunkConverter.fullChunk(this.alloc, x >> 4, z >> 4, ys, data, this.dimension == 0));
             this.loadedChunks.add(chunkKey(x >> 4, z >> 4));
+            this.statChunksIn++;
             if (this.spawnPosition != null) checkSpawn(out, false);
         } else {
             ChunkConverter.partialRegion(this.alloc, x, y, z, xs, ys, zs, data, out::add);

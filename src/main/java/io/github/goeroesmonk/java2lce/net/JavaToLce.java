@@ -42,6 +42,7 @@ public final class JavaToLce {
             this.ids.clientY = in.getDouble(in.readerIndex() + 8);
             this.ids.clientZ = in.getDouble(in.readerIndex() + 24);
             this.ids.clientMoved = true;
+            this.ids.debugStatus(); // also when the server sends nothing
         }
         if (id == 0x0C && in.readableBytes() >= 8) {
             this.ids.clientYaw = in.getFloat(in.readerIndex());
