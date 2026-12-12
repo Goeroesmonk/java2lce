@@ -44,6 +44,8 @@ public final class LceToJava {
     PlayerSkins skins;
     /** Join / leave messages, null when off. */
     Presence presence;
+    /** The server sent MC|ForkHello: it tells every client who left (MC|ForkPLeave), and their clients show it. */
+    boolean forkServer;
     /** Id of the open crafting table window, -1 if none. */
     int craftingWindow = -1;
     /** World border and the sea outside the world, null when off. */
@@ -954,7 +956,10 @@ public final class LceToJava {
                     b.writeBytes(data);
                     out.add(b);
                 } else {
-                    if (this.presence != null && channel.equals("MC|ForkHello")) this.presence.forkServer();
+                    if (channel.equals("MC|ForkHello")) {
+                        this.forkServer = true;
+                        if (this.presence != null) this.presence.forkServer();
+                    }
                     if (this.presence != null && channel.equals("MC|ForkPLeave") && data.length >= 2) {
                         // the name of the player who left, UTF-16LE (wchar_t on Windows)
                         final String name = new String(data, 0, data.length & ~1, java.nio.charset.StandardCharsets.UTF_16LE);

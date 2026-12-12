@@ -854,6 +854,8 @@ public final class LceCodec extends ChannelDuplexHandler {
     /** The goodbye chat message (config goodbye-message), once, while playing. */
     private void writeGoodbye(final ChannelHandlerContext ctx, final ByteBuf out) {
         if (this.goodbyeSent || this.state != State.PLAY || !this.config.goodbyeMessage()) return;
+        // a fork server tells every client who left and their clients show a leave message: a goodbye would be a second one
+        if (this.toJava.forkServer) return;
         this.goodbyeSent = true;
         final io.github.goeroesmonk.java2lce.LceMessages messages = io.github.goeroesmonk.java2lce.LcePlugin.messages();
         final String text = messages == null ? "" : messages.get("goodbye", this.userName);
@@ -867,7 +869,7 @@ public final class LceCodec extends ChannelDuplexHandler {
     @Override
     public void close(final ChannelHandlerContext ctx, final ChannelPromise promise) throws Exception {
         // the Java client left without a disconnect packet: say goodbye first
-        if (!this.goodbyeSent && this.state == State.PLAY && this.config.goodbyeMessage() && ctx.channel().isActive()) {
+        if (!this.goodbyeSent && this.state == State.PLAY && this.config.goodbyeMessage() && !this.toJava.forkServer && ctx.channel().isActive()) {
             final ByteBuf out = ctx.alloc().buffer();
             writeGoodbye(ctx, out);
             if (out.isReadable()) {
