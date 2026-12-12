@@ -1558,7 +1558,7 @@ public final class LceToJava {
      */
     private static final long SPAWN_CHECK_MS = 5000;
     private final java.util.Set<Long> loadedChunks = new java.util.HashSet<>();
-    private final ChunkCache chunkCache = new ChunkCache();
+    final ChunkCache chunkCache = new ChunkCache();
     private int statChunksIn, statChunksOut, statRestored;
     private long statAt, lastServerPacket;
 

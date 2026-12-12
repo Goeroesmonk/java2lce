@@ -830,6 +830,53 @@ public final class LceCodec extends ChannelDuplexHandler {
 
     // ================================================================== proxy -> server
 
+    // ------------------------------------------------------------------ the plugin's commands (/lce ...)
+
+    private boolean exporting;
+
+    private void say(final ChannelHandlerContext ctx, final String text) {
+        if (ctx.channel().isActive()) toVia(ctx, this.toJava.chat(text));
+    }
+
+    private void command(final ChannelHandlerContext ctx, final String args) {
+        if (!args.equals("export")) {
+            say(ctx, "\u00A7e/lce export\u00A77: save the chunks you have seen as a Java world (plugins/java2lce/worlds)");
+            return;
+        }
+        if (this.exporting) {
+            say(ctx, "\u00A77The world is being saved already.");
+            return;
+        }
+        final java.util.List<ChunkCache.Snapshot> snapshot = this.toJava.chunkCache.snapshot();
+        if (snapshot.isEmpty()) {
+            say(ctx, "\u00A7cNo chunks to save yet.");
+            return;
+        }
+        this.exporting = true;
+        final String name = "lce-" + java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss"));
+        final java.io.File dir = new java.io.File(new java.io.File(io.github.goeroesmonk.java2lce.LcePlugin.dataFolder(), "worlds"), name);
+        final int x = (int) Math.floor(this.toJava.clientX), y = (int) Math.ceil(this.toJava.clientY), z = (int) Math.floor(this.toJava.clientZ);
+        say(ctx, "\u00A77Saving " + snapshot.size() + " chunks...");
+        final Thread t = new Thread(() -> {
+            String result;
+            try {
+                final int n = WorldExport.write(dir, name, ChunkCache.columns(snapshot), x, y, z);
+                result = "\u00A7aSaved " + n + " chunks to plugins/java2lce/worlds/" + name + "\u00A77 (copy it into your saves folder)";
+                Logger.LOGGER.info("LCE: saved " + n + " chunks to " + dir);
+            } catch (Throwable e) {
+                Logger.LOGGER.error("LCE: could not save the world", e);
+                result = "\u00A7cCould not save the world: " + e;
+            }
+            final String message = result;
+            ctx.executor().execute(() -> {
+                this.exporting = false;
+                say(ctx, message);
+            });
+        }, "java2lce world export");
+        t.setDaemon(true);
+        t.start();
+    }
+
     // ------------------------------------------------------------------ goodbye message
 
     private boolean goodbyeSent;
@@ -938,6 +985,13 @@ public final class LceCodec extends ChannelDuplexHandler {
         }
         if (this.state != State.PLAY) {
             return;
+        }
+        if (id == 0x03 && packet.readableBytes() >= 2) {
+            final String message = Types.readString(packet.duplicate()).trim();
+            if (message.equalsIgnoreCase("/lce") || message.toLowerCase(java.util.Locale.ROOT).startsWith("/lce ")) {
+                command(ctx, message.substring(4).trim().toLowerCase(java.util.Locale.ROOT)); // the plugin's own: not to the server
+                return;
+            }
         }
         if (this.toJava.edge != null && (id == 0x0B || id == 0x0D) && packet.readableBytes() >= 32) {
             final int r = packet.readerIndex();

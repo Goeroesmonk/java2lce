@@ -53,18 +53,48 @@ final class ChunkCache {
     boolean restore(final int dim, final int cx, final int cz, final ByteBufAllocator alloc, final List<ByteBuf> out) throws Exception {
         final Kept e = this.chunks.get(key(dim, cx, cz));
         if (e == null) return false;
-        final byte[] data = e.compressed == null ? new byte[0] : ChunkConverter.decompress(e.compressed);
-        for (Map.Entry<Integer, Integer> edit : e.edits.entrySet()) {
-            final int k = edit.getKey(), v = edit.getValue();
-            final int x = k & 15, z = (k >> 4) & 15, y = k >> 8;
-            if (y >= e.ys) continue;
-            final int i = y * 256 + z * 16 + x;
-            if (i < data.length) data[i] = (byte) (v >> 4);
-            ChunkConverter.setDataAt(data, e.ys, x, z, y, v & 15);
-        }
+        final byte[] data = applied(e.compressed, e.ys, e.edits);
         out.add(ChunkConverter.fullChunk(alloc, cx, cz, e.ys, data, dim == 0));
         for (byte[] tile : e.tiles.values()) out.add(alloc.buffer(tile.length).writeBytes(tile));
         return true;
+    }
+
+    /** The LCE chunk data with the block changes since applied. */
+    private static byte[] applied(final byte[] compressed, final int ys, final Map<Integer, Integer> edits) throws Exception {
+        final byte[] data = compressed == null ? new byte[0] : ChunkConverter.decompress(compressed);
+        for (Map.Entry<Integer, Integer> edit : edits.entrySet()) {
+            final int k = edit.getKey(), v = edit.getValue();
+            final int x = k & 15, z = (k >> 4) & 15, y = k >> 8;
+            if (y >= ys) continue;
+            final int i = y * 256 + z * 16 + x;
+            if (i < data.length) data[i] = (byte) (v >> 4);
+            ChunkConverter.setDataAt(data, ys, x, z, y, v & 15);
+        }
+        return data;
+    }
+
+    /** A copy of what is kept, to write it out on another thread (exportColumns). */
+    record Snapshot(int dim, int cx, int cz, byte[] compressed, int ys, Map<Integer, Integer> edits, List<byte[]> tiles) {
+    }
+
+    List<Snapshot> snapshot() {
+        final List<Snapshot> list = new java.util.ArrayList<>(this.chunks.size());
+        for (Map.Entry<Long, Kept> en : this.chunks.entrySet()) {
+            final long k = en.getKey();
+            final Kept e = en.getValue();
+            final int dim = (byte) (k >>> 56);
+            final int cx = ((int) (k >> 28) << 4) >> 4, cz = ((int) k << 4) >> 4; // 28 bit signed
+            list.add(new Snapshot(dim, cx, cz, e.compressed, e.ys, new HashMap<>(e.edits), new java.util.ArrayList<>(e.tiles.values())));
+        }
+        return list;
+    }
+
+    static List<WorldExport.Column> columns(final List<Snapshot> snapshot) throws Exception {
+        final List<WorldExport.Column> list = new java.util.ArrayList<>(snapshot.size());
+        for (Snapshot s : snapshot) {
+            list.add(new WorldExport.Column(s.dim(), s.cx(), s.cz(), s.ys(), applied(s.compressed(), s.ys(), s.edits()), s.tiles()));
+        }
+        return list;
     }
 
     /** Looks at a 1.6.4 packet that goes to the client: block changes, signs and tile entities go into the kept chunks. */

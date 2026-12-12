@@ -76,7 +76,26 @@ public final class ChunkConverter {
     /**
      * Writes a 1.6.4 Map Chunk (0x33) packet (with id).
      */
+    /** 1.6.4 chunk data: the sections in mask (blocks, data, block light, sky light when skyLight), then the biomes. */
+    public record Sections(int mask, byte[] raw) {
+    }
+
     public static ByteBuf fullChunk(final ByteBufAllocator alloc, final int chunkX, final int chunkZ, final int ys, final byte[] buf, final boolean skyLight) {
+        final Sections s = sections(ys, buf, skyLight);
+        final byte[] deflated = deflate(s.raw());
+        final ByteBuf out = alloc.buffer(deflated.length + 20);
+        out.writeByte(0x33);
+        out.writeInt(chunkX);
+        out.writeInt(chunkZ);
+        out.writeBoolean(true);
+        out.writeShort(s.mask());
+        out.writeShort(0);
+        out.writeInt(deflated.length);
+        out.writeBytes(deflated);
+        return out;
+    }
+
+    public static Sections sections(final int ys, final byte[] buf, final boolean skyLight) {
         final int tileCount = 256 * ys;
         final int lowerSpan = Math.min(ys, SECTION_HEIGHT);
         final int upperSpan = Math.max(0, ys - SECTION_HEIGHT);
@@ -125,18 +144,7 @@ public final class ChunkConverter {
         if (biomeOff + 256 <= buf.length) {
             System.arraycopy(buf, biomeOff, raw, p, 256);
         }
-
-        final byte[] deflated = deflate(raw);
-        final ByteBuf out = alloc.buffer(deflated.length + 20);
-        out.writeByte(0x33);
-        out.writeInt(chunkX);
-        out.writeInt(chunkZ);
-        out.writeBoolean(true);
-        out.writeShort(mask);
-        out.writeShort(0);
-        out.writeInt(deflated.length);
-        out.writeBytes(deflated);
-        return out;
+        return new Sections(mask, raw);
     }
 
     /**

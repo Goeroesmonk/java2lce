@@ -46,8 +46,16 @@ public class LcePlugin extends ViaProxyPlugin {
         return config;
     }
 
+    private static java.io.File dataFolder;
+
+    /** The plugin's folder (plugins/java2lce). */
+    public static java.io.File dataFolder() {
+        return dataFolder;
+    }
+
     @Override
     public void onEnable() {
+        dataFolder = this.getDataFolder();
         // the plugin was called LCERevelations before: take its folder over
         final java.io.File oldFolder = new java.io.File(this.getDataFolder().getParentFile(), "LCERevelations");
         final java.io.File[] oldFiles = oldFolder.listFiles();
