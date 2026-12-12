@@ -219,8 +219,10 @@ final class WorldExport {
         intTag(out, "version", 19133);
         byteTag(out, "initialized", 1);
         stringTag(out, "LevelName", name);
-        stringTag(out, "generatorName", "default");
-        intTag(out, "generatorVersion", 1);
+        // a superflat world with only air (void biome): the chunks that were not saved stay empty
+        stringTag(out, "generatorName", "flat");
+        intTag(out, "generatorVersion", 0);
+        stringTag(out, "generatorOptions", "3;minecraft:air;127;");
         longTag(out, "RandomSeed", 0);
         byteTag(out, "MapFeatures", 0);
         longTag(out, "LastPlayed", System.currentTimeMillis());
