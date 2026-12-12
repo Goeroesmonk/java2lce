@@ -20,6 +20,8 @@ final class Presence {
     private static final long LEAVE_MS = 15_000;       // not seen for this long while the others are seen: left
     private static final long LEAVE_ALONE_MS = 25_000; // not seen for this long at all: left (nobody else to compare with)
     private static final long NAME_WAIT_MS = 10_000;   // wait this long for the name of a joining player
+    private static final long FORK_LEAVE_MS = 60_000;  // fork server: a player it never named, not seen this long: left
+    private static final long ANNOUNCED_MS = 30_000;   // the server's own join / leave chat counts this long
 
     private static final class Player {
         int smallId;
@@ -38,6 +40,40 @@ final class Presence {
     int selfSmallId = -1;
     private long lastTick;
     private long lastAny; // when the last PlayerInfo of any player came
+    /** The server is a fork server: it sends MC|ForkPLeave when a player leaves, so leaves are not guessed. */
+    private boolean fork;
+    private final Map<String, Long> serverJoined = new HashMap<>(); // name -> when the server's own join chat came
+    private final Map<String, Long> serverLeft = new HashMap<>();   // name -> when the server's own leave chat came
+
+    void forkServer() {
+        this.fork = true;
+    }
+
+    /** The server's own join (joined true) or leave chat for this name: no second message from the plugin. */
+    void serverChat(final String name, final boolean joined) {
+        if (name == null || name.isEmpty()) return;
+        (joined ? this.serverJoined : this.serverLeft).put(name.toLowerCase(java.util.Locale.ROOT), System.currentTimeMillis());
+    }
+
+    private static boolean recent(final Map<String, Long> map, final String name, final long now) {
+        if (name == null) return false;
+        map.values().removeIf(t -> now - t > ANNOUNCED_MS);
+        return map.containsKey(name.toLowerCase(java.util.Locale.ROOT));
+    }
+
+    /** MC|ForkPLeave: this player left the server. */
+    void left(final String name, final java.util.function.Consumer<String> out) {
+        this.fork = true;
+        final long now = System.currentTimeMillis();
+        for (Iterator<Player> it = this.players.values().iterator(); it.hasNext(); ) {
+            final Player p = it.next();
+            if (p.name == null || !p.name.equalsIgnoreCase(name)) continue;
+            it.remove();
+            if (this.tab != null) this.tab.unlisted(p.smallId);
+            if (!p.joinPending && !recent(this.serverLeft, name, now)) add(out, msg("leave", p.name));
+            return;
+        }
+    }
 
     Presence(final LceMessages messages, final PlayerSkins tab) {
         this.messages = messages;
@@ -103,14 +139,24 @@ final class Presence {
             final Player p = it.next();
             if (p.joinPending && (p.name != null || now - p.joinAt > NAME_WAIT_MS)) {
                 p.joinPending = false;
-                add(out, p.name == null ? msg("join-unknown", null) : msg("join", p.name));
+                if (!recent(this.serverJoined, p.name, now)) {
+                    add(out, p.name == null ? msg("join-unknown", null) : msg("join", p.name));
+                }
+            }
+            if (this.fork) {
+                // the server says who left (left()); only a player it never named can be lost without a word
+                if (p.name == null && now - p.lastSeen > FORK_LEAVE_MS) {
+                    it.remove();
+                    if (this.tab != null) this.tab.unlisted(p.smallId);
+                }
+                continue;
             }
             // the server (or the connection) stalling delays everybody's PlayerInfo: a player left when the others
             // kept coming and his did not
             if (this.lastAny - p.lastSeen > LEAVE_MS || now - p.lastSeen > LEAVE_ALONE_MS) {
                 it.remove();
                 if (this.tab != null) this.tab.unlisted(p.smallId);
-                if (!p.joinPending) {
+                if (!p.joinPending && !recent(this.serverLeft, p.name, now)) {
                     add(out, p.name == null ? msg("leave-unknown", null) : msg("leave", p.name));
                 }
             }

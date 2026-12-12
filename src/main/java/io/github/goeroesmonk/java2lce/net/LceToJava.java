@@ -210,6 +210,9 @@ public final class LceToJava {
                 for (int i = 0; i < ((counts >> 4) & 0xF); i++) strings.add(Types.readString(in));
                 for (int i = 0; i < (counts & 0xF); i++) ints.add(in.readInt());
                 final String text = LceText.chat(type, strings, ints);
+                if (this.presence != null && (type == 7 || type == 8 || type == 9) && !strings.isEmpty()) {
+                    this.presence.serverChat(strings.get(0), type == 8); // the server's own left / joined / kicked chat
+                }
                 if (text != null && !text.isEmpty()) {
                     out.add(chat(text));
                     if (this.skins != null) {
@@ -950,8 +953,15 @@ public final class LceToJava {
                     b.writeShort(data.length);
                     b.writeBytes(data);
                     out.add(b);
-                } else if (this.debug) {
-                    debugLog("Dropped server payload " + channel + " (" + data.length + " bytes)");
+                } else {
+                    if (this.presence != null && channel.equals("MC|ForkHello")) this.presence.forkServer();
+                    if (this.presence != null && channel.equals("MC|ForkPLeave") && data.length >= 2) {
+                        // the name of the player who left, UTF-16LE (wchar_t on Windows)
+                        final String name = new String(data, 0, data.length & ~1, java.nio.charset.StandardCharsets.UTF_16LE);
+                        if (this.debug) debugLog("server: " + name + " left");
+                        this.presence.left(name, line -> out.add(chat(line)));
+                    }
+                    if (this.debug) debugLog("Dropped server payload " + channel + " (" + data.length + " bytes)");
                 }
             }
             case 0xFF -> { // disconnect: LCE sends a reason id
