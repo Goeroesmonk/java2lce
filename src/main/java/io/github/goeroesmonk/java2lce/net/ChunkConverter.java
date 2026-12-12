@@ -154,6 +154,17 @@ public final class ChunkConverter {
         return (y & 1) == 0 ? buf[idx] & 0x0F : (buf[idx] >> 4) & 0x0F;
     }
 
+    /** Sets the data (meta) nibble of a block in the LCE chunk data (a kept chunk, ChunkCache). */
+    public static void setDataAt(final byte[] buf, final int ys, final int x, final int z, final int y, final int value) {
+        final int lowerSpan = Math.min(ys, SECTION_HEIGHT);
+        final int upperSpan = Math.max(0, ys - SECTION_HEIGHT);
+        final int off = 256 * ys;
+        final int idx = y < SECTION_HEIGHT ? off + ((x * 16 + z) * (lowerSpan / 2)) + (y >> 1)
+                : off + 256 * (lowerSpan / 2) + ((x * 16 + z) * (upperSpan / 2)) + ((y - SECTION_HEIGHT) >> 1);
+        if (idx < 0 || idx >= buf.length) return;
+        buf[idx] = (byte) ((y & 1) == 0 ? (buf[idx] & 0xF0) | (value & 0x0F) : (buf[idx] & 0x0F) | ((value & 0x0F) << 4));
+    }
+
     private static int writeNibbles(final byte[] buf, final int off, final int lowerSpan, final int upperSpan, final int lowerNibbles,
                                     final int ys, final int mask, final byte[] raw, int p, final int fill) {
         for (int s = 0; s < 16; s++) {

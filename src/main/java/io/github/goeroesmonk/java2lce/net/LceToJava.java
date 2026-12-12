@@ -188,6 +188,7 @@ public final class LceToJava {
         if (this.presence != null && this.playerEntityId != -1) this.presence.tick(line -> list.add(chat(line)));
         Runnable r;
         while ((r = this.before.poll()) != null) r.run();
+        for (ByteBuf b : list) this.chunkCache.watch(this.dimension, b); // block changes etc. into the kept chunks
         for (ByteBuf b : list) out.accept(b);
         while ((r = this.after.poll()) != null) r.run();
         return true;
@@ -657,10 +658,18 @@ public final class LceToJava {
             case 0x32 -> { // chunk visibility
                 final int cx = in.readInt(), cz = in.readInt();
                 final boolean visible = in.readUnsignedByte() != 0;
-                if (!visible && (this.edge == null || !this.edge.drawsSea(this.dimension, cx, cz))) {
+                if (this.edge != null && this.edge.drawsSea(this.dimension, cx, cz)) {
+                    // outside the world: the plugin shows the sea there
+                } else if (!visible) {
                     out.add(ChunkConverter.unloadChunk(this.alloc, cx, cz));
                     this.loadedChunks.remove(chunkKey(cx, cz));
                     this.statChunksOut++;
+                } else if (!this.loadedChunks.contains(chunkKey(cx, cz))
+                        && this.chunkCache.restore(this.dimension, cx, cz, this.alloc, out)) {
+                    // the server sends a chunk only once: it shows one it sent before again, so send the kept one
+                    this.loadedChunks.add(chunkKey(cx, cz));
+                    this.statChunksIn++;
+                    this.statRestored++;
                 }
             }
             case 0x33 -> blockRegion(in, out);
@@ -1549,7 +1558,8 @@ public final class LceToJava {
      */
     private static final long SPAWN_CHECK_MS = 5000;
     private final java.util.Set<Long> loadedChunks = new java.util.HashSet<>();
-    private int statChunksIn, statChunksOut;
+    private final ChunkCache chunkCache = new ChunkCache();
+    private int statChunksIn, statChunksOut, statRestored;
     private long statAt, lastServerPacket;
 
     /** Debug: every 5 seconds a line with the chunks that came and went and where the client is. */
@@ -1565,12 +1575,13 @@ public final class LceToJava {
                 if (!this.loadedChunks.contains(chunkKey(cx + dx, cz + dz))) missing++;
             }
         }
-        debugLog(String.format("status: client at %.1f %.1f %.1f (chunk %d %d), chunks +%d -%d in %ds, %d loaded, %d of 25 around the client missing, last server packet %dms ago%s",
-                this.clientX, this.clientY, this.clientZ, cx, cz, this.statChunksIn, this.statChunksOut, (now - this.statAt) / 1000,
-                this.loadedChunks.size(), missing, this.lastServerPacket == 0 ? -1 : now - this.lastServerPacket,
+        debugLog(String.format("status: client at %.1f %.1f %.1f (chunk %d %d), chunks +%d (%d kept ones) -%d in %ds, %d loaded, %d kept, %d of 25 around the client missing, last server packet %dms ago%s",
+                this.clientX, this.clientY, this.clientZ, cx, cz, this.statChunksIn, this.statRestored, this.statChunksOut, (now - this.statAt) / 1000,
+                this.loadedChunks.size(), this.chunkCache.size(), missing, this.lastServerPacket == 0 ? -1 : now - this.lastServerPacket,
                 this.tpHold ? ", teleport hold" : ""));
         this.statChunksIn = 0;
         this.statChunksOut = 0;
+        this.statRestored = 0;
         this.statAt = now;
     }
     /** debug only: the block ids of the chunks as the server sent them (y * 256 + z * 16 + x) */
@@ -1682,6 +1693,7 @@ public final class LceToJava {
                 this.debugYs = ys;
             }
             out.add(ChunkConverter.fullChunk(this.alloc, x >> 4, z >> 4, ys, data, this.dimension == 0));
+            this.chunkCache.full(this.dimension, x >> 4, z >> 4, size == 0 ? null : compressed, ys);
             this.loadedChunks.add(chunkKey(x >> 4, z >> 4));
             this.statChunksIn++;
             if (this.spawnPosition != null) checkSpawn(out, false);

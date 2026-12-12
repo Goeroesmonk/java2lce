@@ -1,0 +1,117 @@
+package io.github.goeroesmonk.java2lce.net;
+
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufAllocator;
+
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The chunks the server sent, for when it shows them again.
+ * <p>
+ * An LCE server sends every chunk only once per connection (LCE consoles keep every chunk they got, the world is
+ * small). When the player goes away it only hides the chunk (ChunkVisibility false) and when the player comes back it
+ * shows it again (ChunkVisibility true) without sending the data. A Java client has unloaded it by then, so the plugin
+ * keeps the data (compressed, as the server sent it) with the block changes, signs and tile entities that came after,
+ * and sends it again.
+ */
+final class ChunkCache {
+
+    private static final int MAX_CHUNKS = 20_000;
+
+    private static final class Kept {
+        final byte[] compressed; // null: empty chunk
+        final int ys;
+        final Map<Integer, Integer> edits = new HashMap<>();   // y << 8 | z << 4 | x -> id << 4 | data
+        final Map<Integer, byte[]> tiles = new LinkedHashMap<>(); // (y << 8 | z << 4 | x) << 1 | sign -> 1.6.4 packet
+
+        Kept(final byte[] compressed, final int ys) {
+            this.compressed = compressed;
+            this.ys = ys;
+        }
+    }
+
+    private final Map<Long, Kept> chunks = new LinkedHashMap<>(1024, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(final Map.Entry<Long, Kept> eldest) {
+            return size() > MAX_CHUNKS;
+        }
+    };
+
+    private static long key(final int dim, final int cx, final int cz) {
+        return ((long) (dim & 0xFF) << 56) | ((long) (cx & 0xFFFFFFF) << 28) | (cz & 0xFFFFFFFL);
+    }
+
+    /** A full chunk from the server: it replaces what was kept. */
+    void full(final int dim, final int cx, final int cz, final byte[] compressed, final int ys) {
+        this.chunks.put(key(dim, cx, cz), new Kept(compressed, ys));
+    }
+
+    /** Sends a kept chunk again (with what changed in it since); false when there is none. */
+    boolean restore(final int dim, final int cx, final int cz, final ByteBufAllocator alloc, final List<ByteBuf> out) throws Exception {
+        final Kept e = this.chunks.get(key(dim, cx, cz));
+        if (e == null) return false;
+        final byte[] data = e.compressed == null ? new byte[0] : ChunkConverter.decompress(e.compressed);
+        for (Map.Entry<Integer, Integer> edit : e.edits.entrySet()) {
+            final int k = edit.getKey(), v = edit.getValue();
+            final int x = k & 15, z = (k >> 4) & 15, y = k >> 8;
+            if (y >= e.ys) continue;
+            final int i = y * 256 + z * 16 + x;
+            if (i < data.length) data[i] = (byte) (v >> 4);
+            ChunkConverter.setDataAt(data, e.ys, x, z, y, v & 15);
+        }
+        out.add(ChunkConverter.fullChunk(alloc, cx, cz, e.ys, data, dim == 0));
+        for (byte[] tile : e.tiles.values()) out.add(alloc.buffer(tile.length).writeBytes(tile));
+        return true;
+    }
+
+    /** Looks at a 1.6.4 packet that goes to the client: block changes, signs and tile entities go into the kept chunks. */
+    void watch(final int dim, final ByteBuf b) {
+        final int ri = b.readerIndex();
+        if (b.readableBytes() < 1) return;
+        switch (b.getUnsignedByte(ri)) {
+            case 0x35 -> { // block change: int x, byte y, int z, short id, byte data
+                if (b.readableBytes() < 13) return;
+                edit(dim, b.getInt(ri + 1), b.getUnsignedByte(ri + 5), b.getInt(ri + 6), b.getUnsignedShort(ri + 10), b.getUnsignedByte(ri + 12));
+            }
+            case 0x34 -> { // multi block change: int cx, int cz, short count, int size, records
+                if (b.readableBytes() < 15) return;
+                final int cx = b.getInt(ri + 1), cz = b.getInt(ri + 5), count = b.getUnsignedShort(ri + 9);
+                if (b.readableBytes() < 15 + count * 4) return;
+                for (int i = 0; i < count; i++) {
+                    final int r = b.getInt(ri + 15 + i * 4);
+                    edit(dim, (cx << 4) + ((r >>> 28) & 15), (r >>> 16) & 0xFF, (cz << 4) + ((r >>> 24) & 15), (r >>> 4) & 0xFFF, r & 15);
+                }
+            }
+            case 0x82, 0x84 -> { // sign / tile entity: int x, short y, int z, ...
+                if (b.readableBytes() < 11) return;
+                final int x = b.getInt(ri + 1), y = b.getShort(ri + 5), z = b.getInt(ri + 7);
+                if (y < 0 || y > 255) return;
+                final Kept e = this.chunks.get(key(dim, x >> 4, z >> 4));
+                if (e == null) return;
+                final byte[] copy = new byte[b.readableBytes()];
+                b.getBytes(ri, copy);
+                e.tiles.put(((y << 8 | (z & 15) << 4 | (x & 15)) << 1) | (b.getUnsignedByte(ri) == 0x82 ? 1 : 0), copy);
+            }
+            default -> {
+            }
+        }
+    }
+
+    private void edit(final int dim, final int x, final int y, final int z, final int id, final int data) {
+        final Kept e = this.chunks.get(key(dim, x >> 4, z >> 4));
+        if (e == null) return;
+        final int k = y << 8 | (z & 15) << 4 | (x & 15);
+        e.edits.put(k, id << 4 | data);
+        if (id == 0) { // the block is gone: its sign / tile entity too
+            e.tiles.remove(k << 1);
+            e.tiles.remove(k << 1 | 1);
+        }
+    }
+
+    int size() {
+        return this.chunks.size();
+    }
+}
