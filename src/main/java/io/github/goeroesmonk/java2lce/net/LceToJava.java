@@ -1146,8 +1146,11 @@ public final class LceToJava {
         for (int i = 0; i < 3; i++) {
             final int v = in.getShort(r + i * 2);
             if (v < -128 * 16 || v >= 128 * 16) needsShorts = true;
+            if (v < -31200 || v > 31200) return false; // the server limits motion to 3.9 blocks a tick
         }
         if (!needsShorts) return false;
+        // the shorts are written with the bare id, so that entity has to exist (as in the LCE client, MotionGuess::isSmall)
+        if (!known(idAndFlag & 0x7FFF)) return false;
         // both readings land on a valid packet id: does the next packet name an entity we know?
         // (the server sends metadata / moves / velocity for the same entities in a row)
         final int limit = r + 6 + 64; // both readings are scored over the same bytes
@@ -1171,8 +1174,16 @@ public final class LceToJava {
             debugLog("velocity read as shorts 0x" + Integer.toHexString(idAndFlag) + ": bytes score " + small + ", shorts score " + shorts + " "
                     + io.netty.buffer.ByteBufUtil.hexDump(in, r, Math.min(in.readableBytes(), 24)));
         }
-        // a tie: the small form is by far the most common
+        // In a long fall or a jump the byte the small reading takes for the next packet id is part of the y speed and can
+        // be any id. Velocity is nearly always followed by movement: on a tie take the reading where it is.
+        if (shorts == small && shorts > 0) return usual(in.getUnsignedByte(r + 6)) && !usual(in.getUnsignedByte(r + 3));
+        // another tie: the small form is by far the most common
         return shorts > small;
+    }
+
+    /** Packets that come right after a velocity packet most of the time: moves, rotations, velocity, metadata, health. */
+    private static boolean usual(final int id) {
+        return id == 0x08 || id == 0x1C || (id >= 0x1F && id <= 0x23) || id == 0x26 || id == 0x28 || (id >= 0xA3 && id <= 0xA5);
     }
 
     /**
@@ -1320,6 +1331,11 @@ public final class LceToJava {
         return p;
     }
 
+    /** A block position that can be in an LCE world (they are small). */
+    private static boolean inWorld(final int x, final int y, final int z) {
+        return Math.abs((long) x) < 32768 && Math.abs((long) z) < 32768 && y >= 0 && y < 256;
+    }
+
     /** Length of packets with a fixed size (with the id byte), 0 for others. */
     private static int fixedLength(final int id) {
         return switch (id) {
@@ -1345,6 +1361,11 @@ public final class LceToJava {
             case 0x22 -> 17;
             case 0x27 -> 10;
             case 0xC9 -> 12;         // player info
+            case 0x1A -> 19;         // xp orb
+            case 0x2B -> 9;          // experience
+            case 0x36 -> 15;         // tile event (chests, pistons, note blocks)
+            case 0x37 -> 18;         // block break progress
+            case 0x69 -> 6;          // window property
             default -> 0;
         };
     }
@@ -1410,6 +1431,19 @@ public final class LceToJava {
                 if (at + 4 > end) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
                 final int type = in.getUnsignedByte(at + 3);
                 return type >= 48 && type <= 120 ? 1 : -2;
+            }
+            case 0x09 -> { // respawn: dimension, game mode (+ 8 hardcore), world height
+                if (at + 5 > end) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
+                final int dim = in.getByte(at + 1), mode = in.getUnsignedByte(at + 2), height = in.getShort(at + 3);
+                return dim >= -1 && dim <= 1 && (mode & ~8) <= 2 && height > 0 && height <= 512 ? 1 : -4;
+            }
+            case 0x36 -> { // tile event: int x, short y, int z, 2 bytes, short block
+                if (at + 15 > end) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
+                return inWorld(in.getInt(at + 1), in.getShort(at + 5), in.getInt(at + 7)) ? 1 : -3;
+            }
+            case 0x37 -> { // block break progress: int entity, int x, int y, int z, byte
+                if (at + 18 > end) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
+                return inWorld(in.getInt(at + 5), in.getInt(at + 9), in.getInt(at + 13)) ? 1 : -3;
             }
             case 0xFF -> { // a disconnect in the middle of the stream is unlikely
                 return -1;
