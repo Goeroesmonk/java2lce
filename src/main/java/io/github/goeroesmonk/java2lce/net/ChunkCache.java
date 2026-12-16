@@ -130,6 +130,22 @@ final class ChunkCache {
         }
     }
 
+    /** The block at a position: id << 4 | data, -1 when its chunk is not kept. */
+    int blockAt(final int dim, final int x, final int y, final int z) {
+        final Kept e = this.chunks.get(key(dim, x >> 4, z >> 4));
+        if (e == null || y < 0 || y > 255) return -1;
+        final Integer edit = e.edits.get(y << 8 | (z & 15) << 4 | (x & 15));
+        if (edit != null) return edit;
+        if (e.compressed == null || y >= e.ys) return 0;
+        try {
+            final byte[] data = ChunkConverter.decompress(e.compressed);
+            final int i = y * 256 + (z & 15) * 16 + (x & 15);
+            return i >= data.length ? 0 : (data[i] & 0xFF) << 4 | Math.max(ChunkConverter.dataAt(data, e.ys, x & 15, z & 15, y), 0);
+        } catch (Exception broken) {
+            return -1;
+        }
+    }
+
     private void edit(final int dim, final int x, final int y, final int z, final int id, final int data) {
         final Kept e = this.chunks.get(key(dim, x >> 4, z >> 4));
         if (e == null) return;

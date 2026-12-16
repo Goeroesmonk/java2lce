@@ -25,6 +25,26 @@ public final class LceToJava {
             "generic.attackDamage", "horse.jumpStrength", "zombie.spawnReinforcements"
     };
 
+    /**
+     * The UUIDs of Java's attribute modifiers, by LCE's ids. They have to be the real ones: a Java client that stops
+     * sprinting takes its own sprint modifier away, one with another UUID stayed (too fast until the server answered).
+     */
+    static final UUID[] MODIFIERS = {
+            null,                                                    // anonymous
+            UUID.fromString("CB3F55D3-645C-4F38-A497-9C13A33DB5CF"), // item damage
+            UUID.fromString("E199AD21-BA8A-4C53-8D13-6182D5C69D3A"), // fleeing
+            UUID.fromString("662A6B8D-DA3E-4C1C-8813-96EA6097278D"), // sprinting
+            UUID.fromString("020E0DFB-87AE-4653-9556-831010E291A0"), // angry enderman
+            UUID.fromString("49455A49-7EC5-45BA-B886-3B90B23A1718"), // angry zombie pigman
+            UUID.fromString("5CD17E52-A79A-43D3-A529-90FDE04B181E"), // drinking witch
+            UUID.fromString("B9766B59-9566-4402-BC1F-2EE2A276D836"), // baby zombie
+            UUID.fromString("648D7064-6A60-4F59-8ABE-C2C23A6DD7A9"), // strength
+            UUID.fromString("5D6F0BA2-1186-46AC-B896-C61C5CEE99CC"), // health boost
+            UUID.fromString("91AEAA56-376B-4498-935B-2F7F68070635"), // speed
+            UUID.fromString("7107DE5E-7CE8-4030-940E-514C1F160890"), // slowness
+            UUID.fromString("22653B89-116E-49DC-9B6B-9971489B5BE5"), // weakness
+    };
+
     private static final String[] CONTAINER_TITLES = {
             "container.chest", "container.crafting", "container.furnace", "container.dispenser", "container.enchant",
             "container.brewing", "entity.Villager.name", "container.beacon", "container.repair", "container.hopper",
@@ -50,8 +70,10 @@ public final class LceToJava {
     int craftingWindow = -1;
     /** World border and the sea outside the world, null when off. */
     WorldEdge edge;
-    /** Efficiency of the tool in the hand, for 1.21+ clients. */
-    HeldTool heldTool;
+    /** The items of the player, for what newer clients leave to the server. */
+    PlayerItems items;
+    /** 0 survival, 1 creative, 2 adventure. */
+    int gameMode;
     /** Our user name (for our own player list entry). */
     String selfName;
     /** Run before / after the translated packets went to ViaLegacy. */
@@ -94,6 +116,47 @@ public final class LceToJava {
         if (debug) debugOn = true;
     }
 
+    /** The armor bar of 1.9+ clients (an attribute 1.6.4 does not have; ViaLegacy and ViaVersion pass it on). */
+    private ByteBuf armorPoints(final int armor) {
+        final ByteBuf b = pkt(0x2C);
+        b.writeInt(this.playerEntityId);
+        b.writeInt(1);
+        Types.writeString(b, "generic.armor");
+        b.writeDouble(0);
+        b.writeShort(1);
+        final UUID uuid = UUID.fromString("2AD3F246-FEE1-4E67-B886-69FD380BB150"); // like ViaVersion's Bukkit plugin
+        b.writeLong(uuid.getMostSignificantBits());
+        b.writeLong(uuid.getLeastSignificantBits());
+        b.writeDouble(armor);
+        b.writeByte(0);
+        return b;
+    }
+
+    /** Villager trades: LCE has the uses of each trade in it (1.6.4 does not), and its own item data. */
+    static byte[] tradesLceToJava(final ByteBufAllocator alloc, final byte[] data) {
+        final ByteBuf in = io.netty.buffer.Unpooled.wrappedBuffer(data);
+        final ByteBuf b = alloc.buffer(data.length + 16);
+        try {
+            b.writeInt(in.readInt()); // window
+            final int count = in.readUnsignedByte();
+            b.writeByte(count);
+            for (int i = 0; i < count; i++) {
+                Types.itemLceToJava(in, b); // wants
+                Types.itemLceToJava(in, b); // sells
+                final boolean second = in.readBoolean();
+                b.writeBoolean(second);
+                if (second) Types.itemLceToJava(in, b);
+                b.writeBoolean(in.readBoolean()); // sold out
+                in.skipBytes(4 + 4); // uses, max uses
+            }
+            final byte[] java = new byte[b.readableBytes()];
+            b.readBytes(java);
+            return java;
+        } finally {
+            b.release();
+        }
+    }
+
     private static int levelIdxToDimension(final int idx) {
         return idx == 1 ? -1 : (idx == 2 ? 1 : 0);
     }
@@ -126,6 +189,7 @@ public final class LceToJava {
         this.playerEntityId = entityId;
         this.serverEntityId = entityId;
         this.dimension = dimension;
+        this.gameMode = gameMode & 7;
         final ByteBuf b = pkt(0x01);
         b.writeInt(entityId);
         Types.writeString(b, levelType.isEmpty() ? "default" : levelType);
@@ -188,6 +252,10 @@ public final class LceToJava {
         this.lastServerPacket = System.currentTimeMillis();
         debugStatus();
         if (this.presence != null && this.playerEntityId != -1) this.presence.tick(line -> list.add(chat(line)));
+        if (this.items != null && this.playerEntityId != -1) {
+            final int armor = this.items.takeArmor();
+            if (armor >= 0) list.add(armorPoints(armor));
+        }
         Runnable r;
         while ((r = this.before.poll()) != null) r.run();
         for (ByteBuf b : list) this.chunkCache.watch(this.dimension, b); // block changes etc. into the kept chunks
@@ -262,6 +330,8 @@ public final class LceToJava {
                 in.readShort(); // xz size
                 in.readUnsignedByte(); // hell scale
                 this.dimension = dim;
+                this.gameMode = gm & 7;
+                if (this.items != null) this.items.respawned();
                 this.expectSpawn = true;
                 this.loadedChunks.clear();
                 if (this.edge != null) this.edge.respawn();
@@ -365,7 +435,7 @@ public final class LceToJava {
             case 0x10 -> { // held item
                 final int held = in.getShort(in.readerIndex());
                 copy(in, out, id, "s");
-                if (this.heldTool != null) this.heldTool.select(held);
+                if (this.items != null) this.items.select(held);
             }
             case 0x11 -> copy(in, out, id, "ebibi");
             case 0x12 -> copy(in, out, id, "eb");
@@ -631,7 +701,8 @@ public final class LceToJava {
                                 final int modId = in.readInt();
                                 final double amount = in.readDouble();
                                 final byte op = in.readByte();
-                                final UUID uuid = UUID.nameUUIDFromBytes(("LCEModifier" + modId).getBytes());
+                                final UUID uuid = modId > 0 && modId < MODIFIERS.length ? MODIFIERS[modId]
+                                        : UUID.nameUUIDFromBytes(("LCEModifier" + modId + (j == 0 ? "" : "." + j)).getBytes());
                                 modBuf.writeLong(uuid.getMostSignificantBits());
                                 modBuf.writeLong(uuid.getLeastSignificantBits());
                                 modBuf.writeDouble(amount);
@@ -790,7 +861,11 @@ public final class LceToJava {
                 }
             }
             case 0x3F -> copy(in, out, id, "Sfffffffi");
-            case 0x46 -> copy(in, out, id, "bb");
+            case 0x46 -> { // game event
+                final int event = in.getByte(in.readerIndex()), value = in.getByte(in.readerIndex() + 1);
+                copy(in, out, id, "bb");
+                if (event == 3) this.gameMode = value & 7;
+            }
             case 0x47 -> { // spawn (painting / xp orb / lightning): remember the entity
                 final int spawnedId = in.getInt(in.readerIndex());
                 copy(in, out, id, "ebiii");
@@ -830,7 +905,7 @@ public final class LceToJava {
                     b.writeShort(slot);
                     final int item = in.readerIndex();
                     Types.itemLceToJava(in, b); // first: throws when the packet is not all there
-                    if (this.heldTool != null) this.heldTool.serverSlot(window, slot, in.duplicate().readerIndex(item));
+                    if (this.items != null) this.items.serverSlot(window, slot, in.duplicate().readerIndex(item));
                 } catch (Exception | Error e) {
                     b.release();
                     throw e;
@@ -846,7 +921,7 @@ public final class LceToJava {
                     b.writeShort(count);
                     final int items = in.readerIndex();
                     for (int i = 0; i < count; i++) Types.itemLceToJava(in, b);
-                    if (this.heldTool != null) this.heldTool.serverWindow(window, count, in.duplicate().readerIndex(items));
+                    if (this.items != null) this.items.serverWindow(window, count, in.duplicate().readerIndex(items));
                 } catch (Exception | Error e) {
                     b.release();
                     throw e;
@@ -968,8 +1043,16 @@ public final class LceToJava {
             case 0xFA -> { // custom payload
                 final String channel = Types.readString(in);
                 final int len = in.readShort();
-                final byte[] data = len > 0 && len < Short.MAX_VALUE ? new byte[len] : new byte[0];
+                byte[] data = len > 0 && len < Short.MAX_VALUE ? new byte[len] : new byte[0];
                 in.readBytes(data);
+                if (channel.equals("MC|TrList")) {
+                    try {
+                        data = tradesLceToJava(this.alloc, data);
+                    } catch (RuntimeException e) { // the packet is complete: do not wait for more of it
+                        net.raphimc.viaproxy.util.logging.Logger.LOGGER.warn("LCE: could not read the trades of a villager: " + e);
+                        break;
+                    }
+                }
                 if (!channel.startsWith("MC|Fork") && !channel.startsWith("MC|C")) {
                     final ByteBuf b = pkt(0xFA);
                     Types.writeString(b, channel);

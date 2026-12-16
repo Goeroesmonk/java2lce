@@ -35,6 +35,8 @@ Your user name is the one of your Java client (with `proxy-online-mode` off, any
   joins and leaves in the player info the server sends every 10 seconds, so a leave shows up to 15 s late. Players that
   never came near you have no known name ("A player ..."). Texts in `messages.yml`.
 - **Goodbye message** (off by default): a chat message sent to the server when you leave (`messages.yml`: `goodbye`).
+- **Things newer clients leave to the server:** the armor bar, Efficiency and Aqua Affinity, blocking with a sword,
+  pick block and putting on armor with a right click work, although LCE servers do not send what is needed for them.
 - Server list: shows the player count of the server.
 
 ## Config

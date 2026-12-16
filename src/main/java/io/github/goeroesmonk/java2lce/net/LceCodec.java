@@ -76,7 +76,7 @@ public final class LceCodec extends ChannelDuplexHandler {
         }
         this.toJava.toServer = packet -> toServer(ctx, packet);
         this.toLce = new JavaToLce(ctx.alloc(), this.toJava);
-        this.toJava.heldTool = new HeldTool(() -> {
+        this.toJava.items = new PlayerItems(() -> {
             final ProxyConnection proxy = ProxyConnection.fromChannel(ctx.channel());
             return proxy == null ? null : proxy.getUserConnection();
         }, this.config.debug());
@@ -881,6 +881,77 @@ public final class LceCodec extends ChannelDuplexHandler {
         t.start();
     }
 
+    // ------------------------------------------------------------------ pick block
+
+    PlayerItems items() {
+        return this.toJava == null ? null : this.toJava.items;
+    }
+
+    /** 1.21.4+ clients: pick block is the server's work. */
+    void pickBlock(final int x, final int y, final int z) {
+        if (this.state != State.PLAY || !this.ctx.channel().isActive()) return;
+        final int block = this.toJava.chunkCache.blockAt(this.toJava.dimension, x, y, z);
+        final int item = block < 0 ? -1 : ItemProviders.itemOf(block >> 4, block & 15);
+        if (this.config.debug()) Logger.LOGGER.info("[LCE] pick block " + x + " " + y + " " + z + ": " + (block >> 4) + ":" + (block & 15));
+        if (item < 0) return;
+        final int id = item >> 16, damage = (item & 0xFFFF) == 0xFFFF ? -1 : item & 0xFFFF;
+        final PlayerItems items = this.toJava.items;
+        final int slot = items.find(id, damage);
+        if (slot >= 0) {
+            pick(slot);
+            return;
+        }
+        if (this.toJava.gameMode != 1) return;
+        final int target = items.pickTarget();
+        final PlayerItems.Item old = items.get(PlayerItems.HOTBAR + target);
+        final int free = items.freeMainSlot();
+        if (!old.empty() && free >= 0) creativeSlot(free, old);
+        creativeSlot(PlayerItems.HOTBAR + target, new PlayerItems.Item(id, 1, Math.max(damage, 0), null, 0, 0));
+        selectHotbar(target);
+    }
+
+    /** Takes the item of an inventory slot into the hand. */
+    private void pick(final int slot) {
+        if (slot >= PlayerItems.HOTBAR) {
+            selectHotbar(slot - PlayerItems.HOTBAR);
+            return;
+        }
+        final int target = this.toJava.items.pickTarget();
+        selectHotbar(target);
+        toServer(this.ctx, this.toLce.swapWithHotbar(slot, target)); // the server sends the changed slots
+    }
+
+    /** 1.13 - 1.21.3 clients find the slot themselves and ask the server to take it into the hand. */
+    private boolean pickSlot(final ChannelHandlerContext ctx, final ByteBuf payload) {
+        if (!Types.readString(payload).equals("MC|PickItem")) return false;
+        if (payload.readShort() < 1) return true;
+        final int slot = Types.readVarInt(payload);
+        if (slot >= 0 && slot < PlayerItems.HOTBAR) {
+            final int windowSlot = slot < 9 ? PlayerItems.HOTBAR + slot : slot;
+            ctx.executor().execute(() -> {
+                if (this.state == State.PLAY && ctx.channel().isActive()) pick(windowSlot);
+            });
+        }
+        return true;
+    }
+
+    private void selectHotbar(final int slot) {
+        if (slot == this.toJava.items.selected()) return;
+        this.toJava.items.select(slot);
+        toServer(this.ctx, this.ctx.alloc().buffer(3).writeByte(0x10).writeShort(slot));
+        toVia(this.ctx, this.ctx.alloc().buffer(3).writeByte(0x10).writeShort(slot));
+    }
+
+    private void creativeSlot(final int slot, final PlayerItems.Item item) {
+        this.toJava.items.set(slot, item);
+        final ByteBuf server = this.ctx.alloc().buffer().writeByte(0x6B).writeShort(slot);
+        item.write(server);
+        final ByteBuf client = this.ctx.alloc().buffer().writeByte(0x67).writeByte(0).writeShort(slot);
+        Types.itemLceToJava(server.duplicate().skipBytes(3), client);
+        toServer(this.ctx, server);
+        toVia(this.ctx, client);
+    }
+
     // ------------------------------------------------------------------ goodbye message
 
     private boolean goodbyeSent;
@@ -1036,7 +1107,16 @@ public final class LceCodec extends ChannelDuplexHandler {
                 flushAbort(ctx, out); // keep the order
             }
         }
-        final ByteBuf lce = this.toLce.translate(id, packet);
+        if (id == 0xFA && pickSlot(ctx, packet.duplicate())) return;
+        ByteBuf translated = this.toLce.translate(id, packet);
+        if (id == 0x0F && translated != null && translated.getUnsignedByte(translated.readerIndex() + 10) == 255) {
+            final int wear = this.toJava.items.wearSlot();
+            if (wear >= 0) { // the LCE server can't put on armor with a right click: do it in the inventory
+                translated.release();
+                translated = this.toLce.swapWithHotbar(wear, this.toJava.items.selected());
+            }
+        }
+        final ByteBuf lce = translated;
         if (lce != null && id == 0x0E && lce.readableBytes() >= 11 && lce.getByte(lce.readerIndex() + 1) == 1) {
             // an abort: hold it back for a moment
             flushAbort(ctx, out);

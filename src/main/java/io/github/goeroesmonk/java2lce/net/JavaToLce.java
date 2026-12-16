@@ -22,6 +22,19 @@ public final class JavaToLce {
         return b;
     }
 
+    private short clickId = 20000;
+
+    /**
+     * Swaps a slot of the player's inventory with a hotbar slot (number key). It claims a wrong item like the crafting
+     * clicks below, so the server sends the whole window afterwards: the client did not do this click itself.
+     */
+    ByteBuf swapWithHotbar(final int slot, final int hotbar) {
+        final ByteBuf b = pkt(0x66);
+        b.writeByte(0).writeShort(slot).writeByte(hotbar).writeShort(this.clickId++).writeByte(2);
+        b.writeShort(1).writeByte(1).writeShort(99).writeShort(-1);
+        return b;
+    }
+
     public ByteBuf chat(final String message) {
         final ByteBuf b = pkt(0x03);
         b.writeShort(0);        // e_ChatCustom
@@ -105,7 +118,8 @@ public final class JavaToLce {
             }
             case 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x10, 0x1B, 0x65, 0x6A, 0x6C, 0xCA -> {
                 // same layout
-                if (id == 0x10 && this.ids.heldTool != null) this.ids.heldTool.select(in.getShort(in.readerIndex()));
+                if (id == 0x65 && this.ids.items != null) this.ids.items.closed();
+                if (id == 0x10 && this.ids.items != null) this.ids.items.select(in.getShort(in.readerIndex()));
                 final ByteBuf b = pkt(id);
                 b.writeBytes(in);
                 return b;
@@ -143,7 +157,7 @@ public final class JavaToLce {
                 b.writeShort(in.readShort());
                 final int clickType = in.readByte();
                 b.writeByte(clickType);
-                if (this.ids.heldTool != null) this.ids.heldTool.click(window, slot, button, clickType);
+                if (this.ids.items != null) this.ids.items.click(window, slot, button, clickType);
                 if ((window == 0 && slot >= 0 && slot <= 4) || (window == this.ids.craftingWindow && slot >= 0 && slot <= 9)) {
                     // The LCE server never sends the crafting result slot (its clients work it out themselves, newer Java
                     // clients don't). Claim a wrong item: the server still does the click, then sends the whole window
@@ -174,7 +188,7 @@ public final class JavaToLce {
                 final ByteBuf b = pkt(0x6B);
                 final int slot = in.readShort();
                 b.writeShort(slot);
-                if (this.ids.heldTool != null) this.ids.heldTool.creativeSlot(slot, in);
+                if (this.ids.items != null) this.ids.items.creativeSlot(slot, in);
                 Types.itemJavaToLce(in, b);
                 return b;
             }
@@ -200,6 +214,14 @@ public final class JavaToLce {
             case 0xFA -> { // plugin message
                 final String channel = Types.readString(in);
                 final int len = in.readShort();
+                if (channel.equals("MC|ItemName")) { // anvil: plain UTF-8 in 1.6.4, with a length on LCE
+                    final ByteBuf b = pkt(0xFA);
+                    Types.writeString(b, channel);
+                    final byte[] name = new byte[Math.max(len, 0)];
+                    in.readBytes(name);
+                    b.writeShort(2 + name.length).writeShort(name.length).writeBytes(name);
+                    return b;
+                }
                 if (channel.startsWith("MC|") && !channel.equals("MC|Brand") && !channel.equals("MC|PingHost")) {
                     final ByteBuf b = pkt(0xFA);
                     Types.writeString(b, channel);

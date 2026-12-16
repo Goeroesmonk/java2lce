@@ -100,6 +100,7 @@ public class LcePlugin extends ViaProxyPlugin {
         event.setServerVersion(LceVersions.baseVersion());
         if (config.lceSkins()) io.github.goeroesmonk.java2lce.skin.LceSkins.install();
         io.github.goeroesmonk.java2lce.net.DelayedBlockAck.install();
+        io.github.goeroesmonk.java2lce.net.ItemProviders.install();
         Logger.LOGGER.info("Connecting to LCE Revelations server " + address);
     }
 
