@@ -105,6 +105,7 @@ public final class JavaToLce {
             }
             case 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x10, 0x1B, 0x65, 0x6A, 0x6C, 0xCA -> {
                 // same layout
+                if (id == 0x10 && this.ids.heldTool != null) this.ids.heldTool.select(in.getShort(in.readerIndex()));
                 final ByteBuf b = pkt(id);
                 b.writeBytes(in);
                 return b;
@@ -142,6 +143,7 @@ public final class JavaToLce {
                 b.writeShort(in.readShort());
                 final int clickType = in.readByte();
                 b.writeByte(clickType);
+                if (this.ids.heldTool != null) this.ids.heldTool.click(window, slot, button, clickType);
                 if ((window == 0 && slot >= 0 && slot <= 4) || (window == this.ids.craftingWindow && slot >= 0 && slot <= 9)) {
                     // The LCE server never sends the crafting result slot (its clients work it out themselves, newer Java
                     // clients don't). Claim a wrong item: the server still does the click, then sends the whole window
@@ -170,7 +172,9 @@ public final class JavaToLce {
             }
             case 0x6B -> { // creative slot
                 final ByteBuf b = pkt(0x6B);
-                b.writeShort(in.readShort());
+                final int slot = in.readShort();
+                b.writeShort(slot);
+                if (this.ids.heldTool != null) this.ids.heldTool.creativeSlot(slot, in);
                 Types.itemJavaToLce(in, b);
                 return b;
             }

@@ -50,6 +50,8 @@ public final class LceToJava {
     int craftingWindow = -1;
     /** World border and the sea outside the world, null when off. */
     WorldEdge edge;
+    /** Efficiency of the tool in the hand, for 1.21+ clients. */
+    HeldTool heldTool;
     /** Our user name (for our own player list entry). */
     String selfName;
     /** Run before / after the translated packets went to ViaLegacy. */
@@ -360,7 +362,11 @@ public final class LceToJava {
                     if (this.debug) debugLog("Teleport: echoed the position to the server, holding client moves until they match");
                 }
             }
-            case 0x10 -> copy(in, out, id, "s");
+            case 0x10 -> { // held item
+                final int held = in.getShort(in.readerIndex());
+                copy(in, out, id, "s");
+                if (this.heldTool != null) this.heldTool.select(held);
+            }
             case 0x11 -> copy(in, out, id, "ebibi");
             case 0x12 -> copy(in, out, id, "eb");
             case 0x14 -> { // named entity spawn
@@ -819,9 +825,12 @@ public final class LceToJava {
             case 0x67 -> {
                 final ByteBuf b = pkt(0x67);
                 try {
-                    b.writeByte(in.readByte());
-                    b.writeShort(in.readShort());
-                    Types.itemLceToJava(in, b);
+                    final int window = in.readByte(), slot = in.readShort();
+                    b.writeByte(window);
+                    b.writeShort(slot);
+                    final int item = in.readerIndex();
+                    Types.itemLceToJava(in, b); // first: throws when the packet is not all there
+                    if (this.heldTool != null) this.heldTool.serverSlot(window, slot, in.duplicate().readerIndex(item));
                 } catch (Exception | Error e) {
                     b.release();
                     throw e;
@@ -831,10 +840,13 @@ public final class LceToJava {
             case 0x68 -> {
                 final ByteBuf b = pkt(0x68);
                 try {
-                    b.writeByte(in.readByte());
+                    final int window = in.readByte();
+                    b.writeByte(window);
                     final int count = in.readShort();
                     b.writeShort(count);
+                    final int items = in.readerIndex();
                     for (int i = 0; i < count; i++) Types.itemLceToJava(in, b);
+                    if (this.heldTool != null) this.heldTool.serverWindow(window, count, in.duplicate().readerIndex(items));
                 } catch (Exception | Error e) {
                     b.release();
                     throw e;

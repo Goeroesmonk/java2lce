@@ -76,6 +76,10 @@ public final class LceCodec extends ChannelDuplexHandler {
         }
         this.toJava.toServer = packet -> toServer(ctx, packet);
         this.toLce = new JavaToLce(ctx.alloc(), this.toJava);
+        this.toJava.heldTool = new HeldTool(() -> {
+            final ProxyConnection proxy = ProxyConnection.fromChannel(ctx.channel());
+            return proxy == null ? null : proxy.getUserConnection();
+        }, this.config.debug());
     }
 
     @Override
