@@ -354,6 +354,7 @@ public final class LceToJava {
                 this.lastMoved.clear();
                 this.bats.clear();
                 this.vehiclePos.clear();
+                this.itemY.clear();
                 this.vehicleTop.clear();
                 this.riding = -1;
                 if (this.dismountPosition != null) this.dismountPosition.release();
@@ -526,6 +527,10 @@ public final class LceToJava {
                 this.rotations.put(eid, new byte[]{yaw, pitch});
                 this.spawned.add(eid);
                 trackVehicle(eid, type == 10 ? 0.35 : type == 1 ? 0.3 : -1, x, y, z); // minecart / boat
+                if (this.debug && type == 2) {
+                    this.itemY.put(eid, y);
+                    itemLog("Item " + eid + " spawned", x, y, z);
+                }
                 final ByteBuf b = pkt(0x17);
                 b.writeInt(eid(eid));
                 b.writeByte(type);
@@ -625,6 +630,7 @@ public final class LceToJava {
                 b.writeByte(ids.length);
                 for (int e : ids) {
                     b.writeInt(eid(e));
+                    this.itemY.remove(e);
                     if (this.debug && e == this.riding) debugLog("Riding: the server removed the vehicle " + e + " we sit in");
                     this.rotations.remove(e);
                     this.spawned.remove(e);
@@ -664,6 +670,10 @@ public final class LceToJava {
                 this.spawned.add(eid);
                 if (this.locator != null) this.locator.teleport(eid, x, y, z);
                 moveVehicle(eid, x, y, z, true);
+                if (this.debug && this.itemY.containsKey(eid)) {
+                    this.itemY.put(eid, y);
+                    itemLog("Item " + eid + " teleported", x, y, z);
+                }
                 final ByteBuf b = pkt(0x22);
                 b.writeInt(eid(eid));
                 b.writeInt(x);
@@ -1656,7 +1666,28 @@ public final class LceToJava {
         out.add(b);
     }
 
+    /** Debug: item entity -> its y in 1/32 blocks, as the server sent it. */
+    private final Map<Integer, Integer> itemY = new HashMap<>();
+    private int itemLogged;
+
+    private void itemLog(final String what, final int x, final int y, final int z) {
+        if (this.itemLogged++ > 300) return;
+        final int bx = Math.floorDiv(x, 32), bz = Math.floorDiv(z, 32);
+        final double yy = y / 32.0;
+        debugLog(what + " at " + x / 32.0 + " " + yy + " " + z / 32.0 + " (Java feet " + (yy - 0.125) + "), blocks below: y"
+                + (int) Math.floor(yy - 0.125 - 0.01) + " " + this.chunkCache.blockAt(this.dimension, bx, (int) Math.floor(yy - 0.125 - 0.01), bz)
+                + ", y" + (int) Math.floor(yy - 0.125) + " " + this.chunkCache.blockAt(this.dimension, bx, (int) Math.floor(yy - 0.125), bz));
+    }
+
+    private void itemMove(final int eid, final byte dy) {
+        final Integer y = this.itemY.get(eid);
+        if (y == null) return;
+        this.itemY.put(eid, y + dy);
+        if (dy != 0 && this.itemLogged++ < 300) debugLog("Item " + eid + " moved y " + dy + "/32, now y " + (y + dy) / 32.0);
+    }
+
     private void relMove(final int eid, final byte dx, final byte dy, final byte dz, final List<ByteBuf> out) {
+        if (this.debug) itemMove(eid, dy);
         if (this.locator != null) this.locator.move(eid, dx, dy, dz);
         moveVehicle(eid, dx, dy, dz, false);
         final ByteBuf b = pkt(0x1F);
@@ -1684,6 +1715,7 @@ public final class LceToJava {
     }
 
     private void lookMove(final int eid, final byte dx, final byte dy, final byte dz, final byte dYaw, final byte dPitch, final List<ByteBuf> out) {
+        if (this.debug) itemMove(eid, dy);
         if (this.locator != null) this.locator.move(eid, dx, dy, dz);
         moveVehicle(eid, dx, dy, dz, false);
         final byte[] r = rotate(eid, dYaw, dPitch);
