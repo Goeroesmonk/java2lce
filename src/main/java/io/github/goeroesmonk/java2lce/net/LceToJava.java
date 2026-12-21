@@ -311,11 +311,19 @@ public final class LceToJava {
             case 0x06 -> copy(in, out, id, "iii");
             case 0x07 -> copy(in, out, id, "iib");
             case 0x08 -> { // health (+ LCE damage source byte)
-                final ByteBuf b = pkt(0x08);
-                b.writeFloat(in.readFloat());
-                b.writeShort(in.readShort());
-                b.writeFloat(in.readFloat());
+                final float health = in.readFloat();
+                final int food = in.readShort();
+                final float saturation = in.readFloat();
                 in.readByte();
+                if (!(health >= 0 && health <= 2048) || food < 0 || food > 1024 || !(saturation >= 0 && saturation <= 1024)) {
+                    // garbage: a negative or NaN health would kill us for nothing (as the LCE client, todd-client)
+                    garbage("health " + health + ", food " + food + ", saturation " + saturation);
+                    return true;
+                }
+                final ByteBuf b = pkt(0x08);
+                b.writeFloat(health);
+                b.writeShort(food);
+                b.writeFloat(saturation);
                 out.add(b);
             }
             case 0x09 -> { // respawn
@@ -327,8 +335,14 @@ public final class LceToJava {
                 final int diff = in.readByte();
                 in.readBoolean(); // new sea level
                 final int newEid = in.readUnsignedShort();
-                in.readShort(); // xz size
-                in.readUnsignedByte(); // hell scale
+                final int xzSize = in.readShort();
+                final int hellScale = in.readUnsignedByte();
+                if (dim < -1 || dim > 1 || diff < 0 || diff > 3 || (gm != -1 && ((gm & ~8) < 0 || (gm & ~8) > 3))
+                        || height < 0 || height > 1024 || xzSize <= 0 || xzSize > 5120 || hellScale <= 0 || hellScale > 16) {
+                    // garbage that looks like a respawn would throw the whole world away (as the LCE client, todd-client)
+                    garbage("respawn (dimension " + dim + ", difficulty " + diff + ", game mode " + gm + ", height " + height + ", size " + xzSize + ")");
+                    return true;
+                }
                 this.dimension = dim;
                 this.gameMode = gm & 7;
                 if (this.items != null) this.items.respawned();
@@ -370,6 +384,13 @@ public final class LceToJava {
                 final List<ByteBuf> one = new ArrayList<>(1);
                 copy(in, one, id, "ddddffb");
                 final ByteBuf b = one.get(0);
+                if (!(Double.isFinite(b.getDouble(1)) && Double.isFinite(b.getDouble(9)) && Double.isFinite(b.getDouble(17)) && Double.isFinite(b.getDouble(25))
+                        && Float.isFinite(b.getFloat(33)) && Float.isFinite(b.getFloat(37)))) {
+                    // a NaN / infinite position would leave us stuck for good (as the LCE client, todd-client)
+                    garbage("player position " + b.getDouble(1) + " " + b.getDouble(17) + " " + b.getDouble(25));
+                    b.release();
+                    return true;
+                }
                 if (this.debug) {
                     debugLog("Server position " + b.getDouble(1) + " " + b.getDouble(17) + " " + b.getDouble(25) + (this.riding >= 0 ? " (riding)" : "")
                             + (this.clientMoved ? ", client was at " + this.clientX + " " + this.clientY + " " + this.clientZ : "")
@@ -449,6 +470,7 @@ public final class LceToJava {
                 final int playerIndex = in.readUnsignedByte();
                 final int skinId = in.readInt();
                 in.skipBytes(4 + 4); // cape, privileges
+                if (this.debug) debugLog("Player " + name + " is entity " + eid + " at " + x / 32.0 + " " + y / 32.0 + " " + z / 32.0);
                 final ByteBuf meta = this.alloc.buffer();
                 try {
                     Types.metadataLceToJava(in, meta);
@@ -741,7 +763,9 @@ public final class LceToJava {
             case 0x32 -> { // chunk visibility
                 final int cx = in.readInt(), cz = in.readInt();
                 final boolean visible = in.readUnsignedByte() != 0;
-                if (this.edge != null && this.edge.drawsSea(this.dimension, cx, cz)) {
+                if (cx < -4096 || cx > 4096 || cz < -4096 || cz > 4096) {
+                    garbage("chunk visibility (" + cx + ", " + cz + ")"); // no world is this big
+                } else if (this.edge != null && this.edge.drawsSea(this.dimension, cx, cz)) {
                     // outside the world: the plugin shows the sea there
                 } else if (!visible) {
                     out.add(ChunkConverter.unloadChunk(this.alloc, cx, cz));
@@ -1001,7 +1025,19 @@ public final class LceToJava {
                 final int entity = in.readInt();
                 if (this.presence != null && entity != this.serverEntityId) this.presence.info(smallId, entity);
             }
-            case 0xCA -> copy(in, out, id, "bff");
+            case 0xCA -> { // abilities: flags, flying speed, walking speed
+                final int flags = in.readByte();
+                final float fly = in.readFloat(), walk = in.readFloat();
+                if (!realSpeed(fly) || !realSpeed(walk)) {
+                    garbage("abilities (flying speed " + fly + ", walking speed " + walk + ")");
+                    return true;
+                }
+                final ByteBuf b = pkt(0xCA);
+                b.writeByte(flags);
+                b.writeFloat(fly);
+                b.writeFloat(walk);
+                out.add(b);
+            }
             case 0xCE -> copy(in, out, id, "SSb");
             case 0xCF -> {
                 final String owner = Types.readString(in);
@@ -1126,11 +1162,13 @@ public final class LceToJava {
             case 0xA3 -> { // small pos
                 final int idAndY = in.readShort();
                 final int xz = in.readByte();
-                relMove(smallId(idAndY), (byte) (xz >> 4), (byte) (idAndY >> 11), (byte) ((xz << 28) >> 28), out);
+                final int eid = smallMoveId(idAndY);
+                relMove(eid, (byte) (xz >> 4), smallField(idAndY, eid), (byte) ((xz << 28) >> 28), out);
             }
             case 0xA4 -> { // small rot (yaw delta only)
                 final int idAndRot = in.readShort();
-                look(smallId(idAndRot), (byte) (idAndRot >> 11), (byte) 0, out);
+                final int eid = smallMoveId(idAndRot);
+                look(eid, smallField(idAndRot, eid), (byte) 0, out);
             }
             case 0xA5 -> { // small pos + rot
                 final int idAndRot = in.readShort();
@@ -1138,7 +1176,8 @@ public final class LceToJava {
                 final byte dx = (byte) (xyz >> 11);
                 final byte dy = (byte) ((xyz << 21) >> 26);
                 final byte dz = (byte) ((xyz << 27) >> 27);
-                lookMove(smallId(idAndRot), dx, dy, dz, (byte) (idAndRot >> 11), (byte) 0, out);
+                final int eid = smallMoveId(idAndRot);
+                lookMove(eid, dx, dy, dz, smallField(idAndRot, eid), (byte) 0, out);
             }
             case 0xA6 -> in.skipBytes(1 + 4 + 4); // XZ packet
             case 0xA7 -> { // game command
@@ -1178,6 +1217,55 @@ public final class LceToJava {
 
     private boolean known(final int id) {
         return id == this.serverEntityId || this.spawned.contains(id) || this.chainKnown.contains(id);
+    }
+
+    /**
+     * The entity of a small move packet (0xA3..0xA5). The server writes the id's high bits (id >> 11) over the 5 bit
+     * value in bits 11..15 (ya or the turn), with OR: an entity whose high bits are not all set in that value cannot be
+     * the one. Of the ones left, the one that moved last, as smallId.
+     */
+    private int smallLogged;
+
+    private int smallMoveId(final int packed) {
+        final int id = packed & 0x7FF;
+        final int field = (packed >> 11) & 0x1F;
+        int best = -1;
+        long bestMove = -1;
+        int bestSize = 99;
+        for (int high = 0; high < 8; high++) {
+            if ((field & high) != high) continue;
+            final int full = id | (high << 11);
+            if (!known(full)) continue;
+            // the reading with the smaller move first (most entities rest: a high id entity that does not move looks
+            // like a low id one moving up), then the one that moved last
+            final int size = Math.abs(smallField(packed, full));
+            final long moved = this.lastMoved.getOrDefault(full, 0L);
+            if (best < 0 || size < bestSize || size == bestSize && moved > bestMove) {
+                best = full;
+                bestMove = moved;
+                bestSize = size;
+            }
+        }
+        if (this.debug && best >= 0 && (best >> 11) != 0 || this.debug && best >= 0 && known(id) && best != id) {
+            if (this.smallLogged++ < 50) debugLog("small move 0x" + Integer.toHexString(packed & 0xFFFF) + " -> entity " + best + " (value " + smallField(packed, best) + ")");
+        }
+        return best < 0 ? smallId(packed) : best;
+    }
+
+    /**
+     * The 5 bit value in bits 11..15 of a small move packet (ya or the turn) without the id's high bits that the server
+     * ORed into it: of the values it can have been, the one nearest 0 (the moves are small, most are 0). Before this,
+     * entities with an id of 2048 or more drifted up and turned wrong.
+     */
+    static byte smallField(final int packed, final int eid) {
+        final int v = (packed << 16) >> 27; // signed 5 bits
+        final int high = (eid >> 11) & 7;
+        int best = v;
+        for (int s = high; s != 0; s = (s - 1) & high) {
+            final int t = v & ~s;
+            if (Math.abs(t) < Math.abs(best)) best = t;
+        }
+        return (byte) best;
     }
 
     private int smallId(final int packed) {
@@ -1804,6 +1892,17 @@ public final class LceToJava {
      * After a respawn the Java client has forgotten its chunks, and the server does not send the ones it sent before:
      * send the kept ones. Before this the area was ignored and the world around the respawn point stayed empty.
      */
+    private static boolean realSpeed(final float v) {
+        return v == 0 || (v >= 0.001F && v <= 1);
+    }
+
+    /** A packet with values that cannot be real: dropped, as the LCE client (todd-client) does. Logged even without debug. */
+    private void garbage(final String what) {
+        if (this.garbageLogged++ < 20) net.raphimc.viaproxy.util.logging.Logger.LOGGER.warn("[LCE] Ignored a garbage packet: " + what);
+    }
+
+    private int garbageLogged;
+
     private void visibleArea(final int minX, final int maxX, final int minZ, final int maxZ, final List<ByteBuf> out) throws Exception {
         if (minX > maxX || minZ > maxZ || (long) maxX - minX > 64 || (long) maxZ - minZ > 64) return; // not plausible
         int restored = 0;
