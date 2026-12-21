@@ -1093,7 +1093,7 @@ public final class LceToJava {
                 final int n = in.readShort();
                 if (n > 0) in.skipBytes(n);
             }
-            case 0x9B -> in.skipBytes(16);      // chunk visibility area
+            case 0x9B -> visibleArea(in.readInt(), in.readInt(), in.readInt(), in.readInt(), out);
             case 0x9C -> in.skipBytes(1);       // update progress
             case 0x9D -> { // texture change
                 in.skipBytes(4 + 1);
@@ -1797,6 +1797,29 @@ public final class LceToJava {
         } else {
             spawn.release();
         }
+    }
+
+    /**
+     * The chunks around a (re)spawn point, all at once (PlayerChunkMap::add); the ones further out come one by one (0x32).
+     * After a respawn the Java client has forgotten its chunks, and the server does not send the ones it sent before:
+     * send the kept ones. Before this the area was ignored and the world around the respawn point stayed empty.
+     */
+    private void visibleArea(final int minX, final int maxX, final int minZ, final int maxZ, final List<ByteBuf> out) throws Exception {
+        if (minX > maxX || minZ > maxZ || (long) maxX - minX > 64 || (long) maxZ - minZ > 64) return; // not plausible
+        int restored = 0;
+        for (int cz = minZ; cz <= maxZ; cz++) {
+            for (int cx = minX; cx <= maxX; cx++) {
+                if (this.loadedChunks.contains(chunkKey(cx, cz))) continue;
+                if (this.edge != null && this.edge.drawsSea(this.dimension, cx, cz)) continue;
+                if (this.chunkCache.restore(this.dimension, cx, cz, this.alloc, out)) {
+                    this.loadedChunks.add(chunkKey(cx, cz));
+                    this.statChunksIn++;
+                    this.statRestored++;
+                    restored++;
+                }
+            }
+        }
+        if (this.debug) debugLog("chunk area " + minX + ".." + maxX + " " + minZ + ".." + maxZ + ": " + restored + " kept chunks sent again");
     }
 
     private void blockRegion(final ByteBuf in, final List<ByteBuf> out) throws Exception {
