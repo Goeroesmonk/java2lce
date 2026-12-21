@@ -603,6 +603,7 @@ public final class LceToJava {
                 b.writeByte(ids.length);
                 for (int e : ids) {
                     b.writeInt(eid(e));
+                    if (this.debug && e == this.riding) debugLog("Riding: the server removed the vehicle " + e + " we sit in");
                     this.rotations.remove(e);
                     this.spawned.remove(e);
                     this.lastMoved.remove(e);
@@ -661,6 +662,11 @@ public final class LceToJava {
                 b.writeByte(type);
                 out.add(b);
                 if (rider == this.serverEntityId && type == 0) {
+                    if (this.debug) {
+                        final int[] vp = vehicle >= 0 ? this.vehiclePos.get(vehicle) : null;
+                        debugLog("Riding: " + (vehicle < 0 ? "got out of " + this.riding : "got into " + vehicle
+                                + (vp == null ? " (not a known minecart or boat)" : String.format(" at %.1f %.1f %.1f", vp[0] / 32.0, vp[1] / 32.0, vp[2] / 32.0))));
+                    }
                     if (vehicle >= 0) {
                         this.riding = vehicle;
                         if (this.dismountPosition != null) this.dismountPosition.release();
@@ -1626,7 +1632,11 @@ public final class LceToJava {
         this.vehiclePos.put(eid, new int[]{x, y, z});
     }
 
+    /** debug: moves the server sent for the vehicle we ride since the last status line */
+    private int statVehicleMoves;
+
     private void moveVehicle(final int eid, final int dx, final int dy, final int dz, final boolean absolute) {
+        if (eid == this.riding) this.statVehicleMoves++;
         final int[] p = this.vehiclePos.get(eid);
         if (p == null) return;
         if (absolute) {
@@ -1707,12 +1717,20 @@ public final class LceToJava {
         debugLog(String.format("status: client at %.1f %.1f %.1f (chunk %d %d), chunks +%d (%d kept ones) -%d in %ds, %d loaded, %d kept, %d of 25 around the client missing, last server packet %dms ago%s",
                 this.clientX, this.clientY, this.clientZ, cx, cz, this.statChunksIn, this.statRestored, this.statChunksOut, (now - this.statAt) / 1000,
                 this.loadedChunks.size(), this.chunkCache.size(), missing, this.lastServerPacket == 0 ? -1 : now - this.lastServerPacket,
-                this.tpHold ? ", teleport hold" : ""));
+                this.tpHold ? ", teleport hold" : "") + ridingStatus());
         this.statChunksIn = 0;
+        this.statVehicleMoves = 0;
         this.statChunksOut = 0;
         this.statRestored = 0;
         this.statAt = now;
     }
+    private String ridingStatus() {
+        if (this.riding < 0) return "";
+        final int[] p = this.vehiclePos.get(this.riding);
+        return ", riding " + this.riding + (p == null ? " (position unknown)" : String.format(" at %.1f %.1f %.1f", p[0] / 32.0, p[1] / 32.0, p[2] / 32.0))
+                + ", " + this.statVehicleMoves + " moves of it";
+    }
+
     /** debug only: the block ids of the chunks as the server sent them (y * 256 + z * 16 + x) */
     private final java.util.Map<Long, byte[]> debugBlocks = new java.util.HashMap<>();
     private int debugYs = 256;
