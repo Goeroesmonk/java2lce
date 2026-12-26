@@ -23,6 +23,8 @@ public final class JavaToLce {
     }
 
     private short clickId = 20000;
+    /** The window of the drag that went over a crafting grid slot, -1 = none. */
+    private int dragWindow = -1;
 
     /**
      * Swaps a slot of the player's inventory with a hotbar slot (number key). It claims a wrong item like the crafting
@@ -158,7 +160,13 @@ public final class JavaToLce {
                 final int clickType = in.readByte();
                 b.writeByte(clickType);
                 if (this.ids.items != null) this.ids.items.click(window, slot, button, clickType);
-                if ((window == 0 && slot >= 0 && slot <= 4) || (window == this.ids.craftingWindow && slot >= 0 && slot <= 9)) {
+                final boolean inGrid = (window == 0 && slot >= 0 && slot <= 4) || (window == this.ids.craftingWindow && slot >= 0 && slot <= 9);
+                // The end of a drag comes with slot -999 (as the start), not with a grid slot: remember where the drag went.
+                final boolean dragEnd = clickType == 5 && (button & 3) == 2;
+                final boolean gridDragEnd = dragEnd && this.dragWindow == window;
+                if (clickType != 5 || (button & 3) != 1) this.dragWindow = -1; // a new drag, its end or another click
+                else if (inGrid) this.dragWindow = window;
+                if (inGrid || gridDragEnd) {
                     // The LCE server never sends the crafting result slot (its clients work it out themselves, newer Java
                     // clients don't). Claim a wrong item: the server still does the click, then sends the whole window
                     // (with the result) and waits for the client to confirm (ViaVersion: ping / pong).
@@ -169,12 +177,12 @@ public final class JavaToLce {
                     } finally {
                         ignored.release();
                     }
-                    if (clickType == 5 && (button & 3) != 2) {
+                    if (clickType == 5 && !dragEnd) {
                         // Dragging items over slots (start / add slot): the server answers these with nothing, so nothing is
                         // claimed. A wrong claim made it throw away the rest of the drag (it waits for our confirmation first),
                         // so the items never reached the grid. Only the end of the drag asks for the whole window.
                         b.writeShort(-1);
-                    } else if (clickedNothing) {
+                    } else if (dragEnd || clickedNothing) { // (the server compares the end of a drag with nothing)
                         b.writeShort(1).writeByte(1).writeShort(0).writeShort(-1); // stone
                     } else {
                         b.writeShort(-1);
