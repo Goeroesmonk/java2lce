@@ -292,6 +292,7 @@ public final class LceCodec extends ChannelDuplexHandler {
                     Logger.LOGGER.info("LCE: joined as " + this.userName + " (entity " + entityId + ", game mode " + gameMode + ", dimension " + dimension + ")");
                     installTablist(ctx);
                     toVia(ctx, this.toJava.javaLogin(entityId, levelType, gameMode & 0x7, dimension, difficulty, maxPlayers));
+                    RecipeBook.send(ctx.channel(), this.config.debug());
                     this.toJava.selfName = this.userName;
                     if (this.toJava.skins != null) this.toJava.skins.self(this.userName);
                     if (this.skin != null && !this.loginHadSkin) announceSkin(ctx);
