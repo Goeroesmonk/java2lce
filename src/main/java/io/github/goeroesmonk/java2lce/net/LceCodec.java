@@ -76,6 +76,11 @@ public final class LceCodec extends ChannelDuplexHandler {
         }
         this.toJava.toServer = packet -> toServer(ctx, packet);
         this.toLce = new JavaToLce(ctx.alloc(), this.toJava);
+        this.toJava.recipes = new RecipePlacer(ctx.alloc(), packet -> toServer(ctx, packet),
+                // after the packets of this read: the client drops it when the window comes later
+                recipe -> ctx.executor().schedule(() -> {
+                    if (ctx.channel().isActive()) RecipeBook.ghost(ctx.channel(), Math.max(this.toJava.craftingWindow, 0), recipe);
+                }, 50, TimeUnit.MILLISECONDS), this.config.debug());
         this.toJava.items = new PlayerItems(() -> {
             final ProxyConnection proxy = ProxyConnection.fromChannel(ctx.channel());
             return proxy == null ? null : proxy.getUserConnection();
@@ -934,6 +939,19 @@ public final class LceCodec extends ChannelDuplexHandler {
             });
         }
         return true;
+    }
+
+    /** A click in the recipe book. */
+    void placeRecipe(final int window, final int recipe, final boolean all) {
+        if (this.state != State.PLAY || !this.ctx.channel().isActive()) return;
+        final RecipePlacer recipes = this.toJava.recipes;
+        try {
+            recipes.place(window, recipe, all, this.toJava.craftingWindow);
+        } catch (Exception e) {
+            Logger.LOGGER.warn("LCE: could not place a recipe: " + e);
+            return;
+        }
+        for (int ms = 500; ms <= 1500; ms += 500) this.ctx.executor().schedule(recipes::retry, ms, TimeUnit.MILLISECONDS);
     }
 
     private void selectHotbar(final int slot) {

@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit;
 final class RecipeBook {
 
     /** Slots are "-" (empty) or "id:data,id:data" (any of these), results "id:data". */
-    private record Recipe(String type, int width, int height, String result, int count, float experience, List<String> slots) {
+    record Recipe(String type, int width, int height, String result, int count, float experience, List<String> slots) {
     }
 
     private static List<Recipe> recipes;
@@ -36,7 +36,7 @@ final class RecipeBook {
     private RecipeBook() {
     }
 
-    private static synchronized List<Recipe> recipes() throws IOException {
+    static synchronized List<Recipe> recipes() throws IOException {
         if (recipes != null) return recipes;
         final List<Recipe> list = new ArrayList<>();
         try (InputStream in = RecipeBook.class.getResourceAsStream("/lce_recipes.txt")) {
@@ -87,7 +87,7 @@ final class RecipeBook {
         p.write(Types.VAR_INT, list.size());
         for (int i = 0; i < names.length; i++) {
             final Recipe r = list.get(i);
-            names[i] = "lce:recipe/" + i;
+            names[i] = "viaversion:legacy/" + i; // the names ViaVersion turns back into numbers (RecipePlacer)
             p.write(Types.STRING, names[i]);
             p.write(Types.STRING, r.type);
             if (r.width > 0) {
@@ -112,6 +112,21 @@ final class RecipeBook {
         unlock.write(Types.STRING_ARRAY, new String[0]); // none highlighted as new
         unlock.send(Protocol1_12_2To1_13.class);
         return names.length;
+    }
+
+    /** Shows a recipe in the grid without its items (the player has not enough of them). */
+    static void ghost(final Channel channel, final int window, final int recipe) {
+        try {
+            final ProxyConnection proxy = ProxyConnection.fromChannel(channel);
+            final UserConnection user = proxy == null ? null : proxy.getUserConnection();
+            if (user == null) return;
+            final PacketWrapper p = PacketWrapper.create(ClientboundPackets1_13.PLACE_GHOST_RECIPE, user);
+            p.write(Types.BYTE, (byte) window);
+            p.write(Types.STRING, "viaversion:legacy/" + recipe);
+            p.send(Protocol1_12_2To1_13.class);
+        } catch (Throwable t) {
+            Logger.LOGGER.warn("LCE: could not show a recipe: " + t);
+        }
     }
 
     private static Item[] items(final String slot) {

@@ -72,6 +72,8 @@ public final class LceToJava {
     WorldEdge edge;
     /** The items of the player, for what newer clients leave to the server. */
     PlayerItems items;
+    /** Recipe book clicks. */
+    RecipePlacer recipes;
     /** 0 survival, 1 creative, 2 adventure. */
     int gameMode;
     /** Our user name (for our own player list entry). */
@@ -935,6 +937,7 @@ public final class LceToJava {
             }
             case 0x65 -> {
                 if (in.getUnsignedByte(in.readerIndex()) == this.craftingWindow) this.craftingWindow = -1;
+                if (this.recipes != null) this.recipes.closed();
                 copy(in, out, id, "b");
             }
             case 0x67 -> {
@@ -946,6 +949,7 @@ public final class LceToJava {
                     final int item = in.readerIndex();
                     Types.itemLceToJava(in, b); // first: throws when the packet is not all there
                     if (this.items != null) this.items.serverSlot(window, slot, in.duplicate().readerIndex(item));
+                    if (this.recipes != null && window == -1) this.recipes.cursor(in.duplicate().readerIndex(item));
                 } catch (Exception | Error e) {
                     b.release();
                     throw e;
@@ -962,6 +966,7 @@ public final class LceToJava {
                     final int items = in.readerIndex();
                     for (int i = 0; i < count; i++) Types.itemLceToJava(in, b);
                     if (this.items != null) this.items.serverWindow(window, count, in.duplicate().readerIndex(items));
+                    if (this.recipes != null) this.recipes.window(window, count, in.duplicate().readerIndex(items));
                 } catch (Exception | Error e) {
                     b.release();
                     throw e;
@@ -969,7 +974,11 @@ public final class LceToJava {
                 out.add(b);
             }
             case 0x69 -> copy(in, out, id, "bss");
-            case 0x6A -> copy(in, out, id, "bsb");
+            case 0x6A -> { // answer to a click
+                final int window = in.readByte(), uid = in.readShort(), accepted = in.readByte();
+                if (this.recipes != null && this.recipes.answer(window, uid, accepted != 0)) return true;
+                out.add(pkt(0x6A).writeByte(window).writeShort(uid).writeByte(accepted));
+            }
             case 0x6B -> {
                 final ByteBuf b = pkt(0x6B);
                 try {

@@ -121,6 +121,10 @@ public final class JavaToLce {
             case 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x10, 0x1B, 0x65, 0x6A, 0x6C, 0xCA -> {
                 // same layout
                 if (id == 0x65 && this.ids.items != null) this.ids.items.closed();
+                if (id == 0x65 && this.ids.recipes != null) {
+                    this.ids.recipes.closed();
+                    this.ids.craftingWindow = -1;
+                }
                 if (id == 0x10 && this.ids.items != null) this.ids.items.select(in.getShort(in.readerIndex()));
                 final ByteBuf b = pkt(id);
                 b.writeBytes(in);

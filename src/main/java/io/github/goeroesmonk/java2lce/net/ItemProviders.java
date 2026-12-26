@@ -24,6 +24,7 @@ public final class ItemProviders {
     public static synchronized void install() {
         if (installed) return;
         installed = true;
+        installRecipes();
         try {
             Via.getManager().getProviders().use(HandItemProvider.class, new Hand());
         } catch (Throwable t) {
@@ -34,6 +35,13 @@ public final class ItemProviders {
         } catch (Throwable t) { // ViaVersion before 1.21.4
             Logger.LOGGER.warn("LCE: pick block will not work: " + t);
         }
+    }
+
+    private static void installRecipes() {
+        RecipePlacer.install((user, window, recipe, all) -> {
+            final LceCodec codec = codec(user);
+            if (codec != null) user.getChannel().eventLoop().execute(() -> codec.placeRecipe(window, recipe, all));
+        });
     }
 
     /** The codec of a connection to an LCE server, null for others. */
