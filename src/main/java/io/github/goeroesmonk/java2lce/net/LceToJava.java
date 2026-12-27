@@ -307,8 +307,10 @@ public final class LceToJava {
     }
 
     /** The player clicks a block. */
-    void clicked(final int x, final int y, final int z, final int face, final int item) {
-        if (this.sounds != null && face >= 0 && face < 6) this.sounds.clicked(x, y, z, face, blockId(x, y, z), item);
+    void clicked(final int x, final int y, final int z, final int face) {
+        if (this.sounds == null || this.items == null || face < 0 || face > 5) return;
+        final PlayerItems.Item held = this.items.held(); // 1.9+ clients do not say what they hold
+        this.sounds.clicked(x, y, z, face, blockId(x, y, z), held == null || held.empty() ? 0 : held.id());
     }
 
     private int blockId(final int x, final int y, final int z) {

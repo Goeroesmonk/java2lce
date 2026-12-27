@@ -13,6 +13,8 @@ import io.netty.channel.Channel;
 import net.raphimc.viaproxy.proxy.session.ProxyConnection;
 import net.raphimc.viaproxy.util.logging.Logger;
 
+import java.util.ArrayDeque;
+import java.util.Iterator;
 import java.util.function.Consumer;
 
 /**
@@ -20,20 +22,31 @@ import java.util.function.Consumer;
  * were heard twice.
  * <ul>
  *     <li>1.9+: doors ({@link DoorSounds}), witches, thorns, critical hits</li>
- *     <li>1.9+: the buttons and comparators the player clicks and the ground the player hoes are played by the client
- *     (ViaVersion does this for placed blocks)</li>
+ *     <li>1.9+: the buttons and comparators the player clicks, the ground the player hoes and the blocks the player places
+ *     are played by the client (ViaVersion looks for placed blocks too, but only for 250 ms: LCE often answers later)</li>
  *     <li>1.17+: explosions and lightning are played by the client</li>
  * </ul>
  */
 final class ClientSounds {
 
     private static final int HOSTILE = 5, PLAYERS = 7; // 1.9 sound categories
+    private static final int FLINT_AND_STEEL = 259;
     private static final int CLICK = 1, HOE = 2;
-    private static final long CLICK_MS = 2000, LIGHTNING_MS = 3000;
+    private static final long CLICK_MS = 2000, PLACE_MS = 5000, LIGHTNING_MS = 3000;
 
     private final Channel channel;
     private int clickKind, clickX, clickY, clickZ;
     private long clickedAt;
+    /** Where the player tries to place something, the oldest first. */
+    private final ArrayDeque<Placing> placing = new ArrayDeque<>();
+
+    /** The clicked block (snow and slabs change that one) and the block next to the clicked side. */
+    private record Placing(int x, int y, int z, int nextX, int nextY, int nextZ, int item, long at) {
+        boolean is(final int bx, final int by, final int bz) {
+            return bx == this.nextX && by == this.nextY && bz == this.nextZ || bx == this.x && by == this.y && bz == this.z;
+        }
+    }
+
     private int lightningX, lightningZ;
     private long lightningAt;
 
@@ -43,6 +56,11 @@ final class ClientSounds {
 
     /** The player clicks a block (id) with an item. */
     void clicked(final int x, final int y, final int z, final int face, final int block, final int item) {
+        if (item > 0) {
+            this.placing.add(new Placing(x, y, z, x + (face == 5 ? 1 : face == 4 ? -1 : 0), y + (face == 1 ? 1 : face == 0 ? -1 : 0),
+                    z + (face == 3 ? 1 : face == 2 ? -1 : 0), item, System.currentTimeMillis()));
+            if (this.placing.size() > 200) this.placing.remove();
+        }
         final boolean click = block == 77 || block == 143 || block == 149 || block == 150;
         final boolean hoe = item >= 290 && item <= 294 && face != 0 && (block == 2 || block == 3);
         if (!click && !hoe) return;
@@ -67,6 +85,15 @@ final class ClientSounds {
                 && (this.clickKind == CLICK ? name.equals("random.click") : name.startsWith("step."))) {
             this.clickKind = 0; // once: a button that comes out again is not played by the client
             return now - this.clickedAt < CLICK_MS && has(Protocol1_8To1_9.class);
+        }
+        if (volume > 0.6F && (name.startsWith("dig.") || name.equals("step.stone") || name.equals("random.anvil_land") || name.equals("fire.ignite"))) {
+            while (!this.placing.isEmpty() && now - this.placing.peek().at > PLACE_MS) this.placing.remove();
+            for (final Iterator<Placing> it = this.placing.iterator(); it.hasNext(); ) {
+                final Placing p = it.next();
+                if (!p.is(x >> 3, y >> 3, z >> 3) || name.equals("fire.ignite") && p.item != FLINT_AND_STEEL) continue;
+                it.remove(); // one sound for each click
+                return has(Protocol1_8To1_9.class);
+            }
         }
         final boolean explode = name.equals("random.explode");
         if (explode && volume == 4) return has(Protocol1_16_4To1_17.class); // comes with an explosion packet

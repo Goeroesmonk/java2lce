@@ -138,7 +138,7 @@ public final class JavaToLce {
             }
             case 0x0F -> { // place block
                 final int r = in.readerIndex();
-                this.ids.clicked(in.getInt(r), in.getUnsignedByte(r + 4), in.getInt(r + 5), in.getByte(r + 9), in.getShort(r + 10));
+                this.ids.clicked(in.getInt(r), in.getUnsignedByte(r + 4), in.getInt(r + 5), in.getByte(r + 9));
                 final ByteBuf b = pkt(0x0F);
                 b.writeInt(in.readInt());
                 b.writeByte(in.readByte());
