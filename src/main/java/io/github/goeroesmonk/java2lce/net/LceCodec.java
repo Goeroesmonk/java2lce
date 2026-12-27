@@ -289,6 +289,17 @@ public final class LceCodec extends ChannelDuplexHandler {
             case LOGIN -> {
                 if (id == 0x01) {
                     if (waitForSkin(ctx)) throw new IndexOutOfBoundsException("waiting for our skin");
+                    if (!this.compressed) {
+                        if (!this.compressing) {
+                            this.compressing = JoinGuard.compress(ctx.channel(), () -> ctx.executor().execute(() -> {
+                                this.compressed = true;
+                                process(ctx);
+                            }));
+                            this.compressed = !this.compressing;
+                        }
+                        if (!this.compressed) throw new IndexOutOfBoundsException("waiting for the compression");
+                    }
+                    JoinGuard.watch(ctx.channel());
                     final int entityId = this.stream.readInt();
                     Types.readString(this.stream); // user name (empty)
                     final String levelType = Types.readString(this.stream);
@@ -444,6 +455,8 @@ public final class LceCodec extends ChannelDuplexHandler {
         for (int id : new int[]{0x00, 0x04, 0x18, 0x1c, 0x1d, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x28, 0x2c, 0x33}) NOISY.set(id);
     }
     private boolean skinDone;
+    /** The client is told about the compression / knows about it, see JoinGuard. */
+    private boolean compressing, compressed;
     /** Our signed Mojang textures (value, signature) for our own player list entry, or null. */
     private String[] selfTexture;
     private long loginWaitStart;
