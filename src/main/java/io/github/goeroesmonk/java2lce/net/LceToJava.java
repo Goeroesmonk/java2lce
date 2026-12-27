@@ -74,6 +74,12 @@ public final class LceToJava {
     WorldEdge edge;
     /** The items of the player, for what newer clients leave to the server. */
     PlayerItems items;
+    /** Plays a door sound for 1.9+ clients, false for older ones. */
+    DoorSound doorSound;
+
+    interface DoorSound {
+        boolean play(int event, int x, int y, int z);
+    }
     /** Recipe book clicks. */
     RecipePlacer recipes;
     /** What is in the inventory and the crafting table. */
@@ -917,7 +923,18 @@ public final class LceToJava {
                 b.writeFloat(kz);
                 out.add(b);
             }
-            case 0x3D -> copy(in, out, id, "iibiib");
+            case 0x3D -> { // level event
+                final int r = in.readerIndex();
+                if (in.getInt(r) == DoorSounds.EVENT && this.doorSound != null) {
+                    final int x = in.getInt(r + 4), y = in.getUnsignedByte(r + 8), z = in.getInt(r + 9);
+                    final int event = DoorSounds.event(this.chunkCache.blockAt(this.dimension, x, y, z), this.chunkCache.blockAt(this.dimension, x, y - 1, z));
+                    if (this.doorSound.play(event, x, y, z)) {
+                        in.skipBytes(18);
+                        return true;
+                    }
+                }
+                copy(in, out, id, "iibiib");
+            }
             case 0x3E -> { // sound: LCE sends an id and a float pitch
                 final int sound = in.readInt();
                 final int x = in.readInt(), y = in.readInt(), z = in.readInt();

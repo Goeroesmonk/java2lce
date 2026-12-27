@@ -75,6 +75,7 @@ public final class LceCodec extends ChannelDuplexHandler {
                 this.toJava.skins);
         this.toJava.toServer = packet -> toServer(ctx, packet);
         this.toJava.sendLater = () -> sendLaterChunks(ctx);
+        this.toJava.doorSound = (event, x, y, z) -> DoorSounds.send(ctx.channel(), event, x, y, z);
         this.toLce = new JavaToLce(ctx.alloc(), this.toJava);
         this.toJava.items = new PlayerItems(() -> {
             final ProxyConnection proxy = ProxyConnection.fromChannel(ctx.channel());
