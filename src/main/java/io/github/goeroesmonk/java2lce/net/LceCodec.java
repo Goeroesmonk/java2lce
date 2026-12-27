@@ -584,6 +584,7 @@ public final class LceCodec extends ChannelDuplexHandler {
             framed.writeBytes(packet);
             if (id == 0x35 && !doorTop) noteBlockUpdate(changeKey, changeAir);
             if (id == 0x35) {
+                if (changeAir) this.finished.remove(changeKey);
                 if (changeAir && this.retryStop != null && this.retryKey == changeKey) cancelStopRetry();
                 final HeldChange old = this.heldChanges.remove(changeKey);
                 if (old != null) {
@@ -608,6 +609,7 @@ public final class LceCodec extends ChannelDuplexHandler {
                         }
                     }, HOLD_BLOCK_MS, TimeUnit.MILLISECONDS);
                     this.heldChanges.put(key, held);
+                    refused(ctx, key);
                     if (this.config.debug()) Logger.LOGGER.info("[LCE] dig: block that comes back held for a moment");
                     return;
                 }
@@ -711,6 +713,106 @@ public final class LceCodec extends ChannelDuplexHandler {
         this.stopped.put(this.retryKey, System.currentTimeMillis()); // the server answers with the old block again: hold that back too
         toServer(ctx, mine.copy());
         ctx.executor().schedule(() -> retryStop(ctx, mine), STOP_RETRY_MS, TimeUnit.MILLISECONDS);
+    }
+
+    private static final long LATE_MS = 200, LATE_MAX_MS = 2000;
+
+    private static final class Finished {
+        final byte[] dig; // 1.6.4 "finished digging" (after the id)
+        final long at = System.currentTimeMillis();
+        long next; // when to dig it again, 0: the server did not refuse it
+
+        Finished(final byte[] dig) {
+            this.dig = dig;
+        }
+    }
+
+    /** Blocks the client finished that are not broken yet. */
+    private final java.util.Map<Long, Finished> finished = new java.util.LinkedHashMap<>();
+
+    /** The server sent a finished block back: it breaks it a moment later, or dropped it. */
+    private void refused(final ChannelHandlerContext ctx, final long key) {
+        final Finished f = this.finished.get(key);
+        if (f == null || f.next != 0) return;
+        f.next = System.currentTimeMillis() + LATE_MS;
+        ctx.executor().schedule(() -> digLateIdle(ctx), LATE_MS + 5, TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * The server finishes only one block later than the client; the others it refuses meanwhile are dropped, and came
+     * back. Dig them once more. Only while the client is not digging: the server knows one block at a time.
+     */
+    private void digLateAgain(final ByteBuf out) {
+        final long now = System.currentTimeMillis();
+        this.finished.values().removeIf(f -> now - f.at > LATE_MAX_MS);
+        for (final Finished f : this.finished.values()) {
+            if (f.next == 0 || now < f.next) continue;
+            f.next = now + LATE_MS;
+            for (int action = 0; action <= 2; action += 2) {
+                out.writeInt(1 + f.dig.length).writeByte(0x0E).writeByte(action).writeBytes(f.dig, 1, f.dig.length - 1);
+            }
+            this.stopped.put(blockKey(io.netty.buffer.Unpooled.wrappedBuffer(f.dig).getInt(1), f.dig[5] & 0xFF, io.netty.buffer.Unpooled.wrappedBuffer(f.dig).getInt(6)), now);
+            return; // one at a time
+        }
+    }
+
+    private void digLateIdle(final ChannelHandlerContext ctx) {
+        if (this.state != State.PLAY || !ctx.channel().isActive()) return;
+        if (this.openDig == null && this.pendingAbort == null) {
+            final ByteBuf out = ctx.alloc().buffer();
+            digLateAgain(out);
+            if (out.isReadable()) ctx.writeAndFlush(out);
+            else out.release();
+        }
+        for (final Finished f : this.finished.values()) {
+            if (f.next == 0) continue;
+            if (!this.lateScheduled) {
+                this.lateScheduled = true;
+                ctx.executor().schedule(() -> {
+                    this.lateScheduled = false;
+                    digLateIdle(ctx);
+                }, 50, TimeUnit.MILLISECONDS);
+            }
+            return;
+        }
+    }
+
+    private boolean lateScheduled;
+
+    /** The dig the client started and neither finished nor aborted yet (1.6.4 packet after the id), null when none. */
+    private byte[] openDig;
+
+    /**
+     * A client that breaks a block at once only says that it started. When the server thinks the block takes longer, it
+     * waited for the rest and the block came back (or stayed there, invisible). A client that starts another block without
+     * finishing or aborting the last one broke that one: tell the server it is finished. It ignores that when the block is
+     * gone already.
+     */
+    private void finishInstantBreak(final ChannelHandlerContext ctx, final ByteBuf packet, final ByteBuf out) {
+        final int r = packet.readerIndex();
+        final byte[] last = this.openDig;
+        final byte[] dig = new byte[11];
+        packet.getBytes(r, dig);
+        this.openDig = dig[0] == 0 ? dig : null;
+        if (dig[0] == 2) this.finished.put(blockKey(packet.getInt(r + 1), packet.getUnsignedByte(r + 5), packet.getInt(r + 6)), new Finished(dig));
+        if (dig[0] != 0 || this.toJava.gameMode == 1) return;
+        if (last != null) finishLast(ctx, packet, out, last);
+        digLateAgain(out);
+    }
+
+    private void finishLast(final ChannelHandlerContext ctx, final ByteBuf packet, final ByteBuf out, final byte[] last) {
+        final int r = packet.readerIndex();
+        final ByteBuf old = io.netty.buffer.Unpooled.wrappedBuffer(last);
+        final long key = blockKey(old.getInt(1), old.getUnsignedByte(5), old.getInt(6));
+        if (key == blockKey(packet.getInt(r + 1), packet.getUnsignedByte(r + 5), packet.getInt(r + 6))) return;
+        flushAbort(ctx, out); // keep the order
+        last[0] = 2;
+        out.writeInt(1 + last.length).writeByte(0x0E).writeBytes(last);
+        this.finished.put(key, new Finished(last));
+        this.stopped.put(key, System.currentTimeMillis()); // the server may send the block back before it breaks it
+        for (final PendingAck a : this.acks) {
+            if (a.kind == PendingAck.START && a.clicked == key && !a.done) a.kind = PendingAck.FINISH; // only air answers it
+        }
     }
 
     private static long blockKey(final int x, final int y, final int z) {
@@ -1137,6 +1239,7 @@ public final class LceCodec extends ChannelDuplexHandler {
             if (this.config.debug()) Logger.LOGGER.info("[LCE] place: the block would be inside the player, not sent");
             return;
         }
+        if (id == 0x0E && packet.readableBytes() >= 11 && packet.getByte(packet.readerIndex()) <= 2) finishInstantBreak(ctx, packet, out);
         if (id == 0x0E && packet.readableBytes() >= 10 && packet.getByte(packet.readerIndex()) == 2) {
             final int ri = packet.readerIndex();
             final long now = System.currentTimeMillis();
