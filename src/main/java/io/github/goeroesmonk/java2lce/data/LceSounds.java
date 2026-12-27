@@ -4,7 +4,8 @@ import java.util.Map;
 
 /**
  * LCE sends sounds as an index into its sound list (eSOUND_TYPE). These are the identifiers in that order,
- * remapped to the Java 1.6.4 sound names where LCE still uses older names.
+ * remapped to the Java 1.6.4 sound names where LCE still uses older names. (A second cave sound after "ambient.cave.cave"
+ * only exists in the Xbox 360 build.)
  */
 public final class LceSounds {
 
@@ -20,7 +21,7 @@ public final class LceSounds {
             "mob.cat.purr", "mob.cat.purreow", "mob.cat.meow", "mob.cat.hit", "random.bow", "random.bowhit", "random.explode", "random.fizz",
             "random.pop", "random.fuse", "random.drink", "random.eat", "random.burp", "random.splash", "random.click", "random.glass",
             "random.orb", "random.break", "random.chestopen", "random.chestclosed", "random.door_open", "random.door_close",
-            "ambient.weather.rain", "ambient.weather.thunder", "ambient.cave.cave", "ambient.cave.cave2", "portal.portal", "portal.trigger",
+            "ambient.weather.rain", "ambient.weather.thunder", "ambient.cave.cave", "portal.portal", "portal.trigger",
             "portal.travel", "fire.ignite", "fire.fire", "damage.hurtflesh", "damage.fallsmall", "damage.fallbig", "note.harp", "note.bd",
             "note.snare", "note.hat", "note.bassattack", "tile.piston.in", "tile.piston.out", "liquid.water", "liquid.lavapop", "liquid.lava",
             "step.stone", "step.wood", "step.gravel", "step.grass", "step.metal", "step.cloth", "step.sand", "mob.enderdragon.end",
@@ -62,7 +63,8 @@ public final class LceSounds {
             Map.entry("mob.zombiehurt", "mob.zombie.hurt"),
             Map.entry("mob.zombiedeath", "mob.zombie.death"),
             Map.entry("damage.hurtflesh", "damage.hit"),
-            Map.entry("ambient.cave.cave2", "ambient.cave.cave"),
+            Map.entry("mob.cat.hit", "mob.cat.hitt"),
+            Map.entry("step.metal", "step.stone"), // Java has no own sound for metal
             Map.entry("mob.enderman.stare", "mob.endermen.stare"),
             Map.entry("mob.enderman.scream", "mob.endermen.scream"),
             Map.entry("eating", "random.eat"),
