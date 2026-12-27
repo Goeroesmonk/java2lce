@@ -69,6 +69,7 @@ final class Presence {
             final Player p = it.next();
             if (p.name == null || !p.name.equalsIgnoreCase(name)) continue;
             it.remove();
+            forget(p);
             if (this.tab != null) this.tab.unlisted(p.smallId);
             if (!p.joinPending && !recent(this.serverLeft, name, now)) add(out, msg("leave", p.name));
             return;
@@ -108,6 +109,7 @@ final class Presence {
         p.lastSeen = now;
         this.lastAny = now;
         if (entity >= 0 && entity != p.entity) {
+            forget(p); // the server may give the old id to another player
             p.entity = entity;
             final String name = this.names.get(entity);
             if (name != null && !name.equals(p.name)) {
@@ -116,6 +118,10 @@ final class Presence {
             }
         }
         if (added) list(p);
+    }
+
+    private void forget(final Player p) {
+        if (p.name != null) this.names.remove(p.entity, p.name);
     }
 
     private void list(final Player p) {
@@ -155,6 +161,7 @@ final class Presence {
             // kept coming and his did not
             if (this.lastAny - p.lastSeen > LEAVE_MS || now - p.lastSeen > LEAVE_ALONE_MS) {
                 it.remove();
+                forget(p);
                 if (this.tab != null) this.tab.unlisted(p.smallId);
                 if (!p.joinPending && !recent(this.serverLeft, p.name, now)) {
                     add(out, p.name == null ? msg("leave-unknown", null) : msg("leave", p.name));

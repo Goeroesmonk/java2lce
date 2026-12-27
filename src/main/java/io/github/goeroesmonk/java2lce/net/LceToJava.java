@@ -398,7 +398,7 @@ public final class LceToJava {
                     return true;
                 }
                 this.dimension = dim;
-                this.gameMode = gm & 7;
+                if (gm != -1) this.gameMode = gm & 7; // + 8: hardcore, -1: as it was
                 if (this.items != null) this.items.respawned();
                 if (this.crafting != null) this.crafting.respawned();
                 this.expectSpawn = true;
@@ -429,7 +429,7 @@ public final class LceToJava {
                 final ByteBuf b = pkt(0x09);
                 b.writeInt(dim);
                 b.writeByte(diff);
-                b.writeByte(gm);
+                b.writeByte(this.gameMode);
                 b.writeShort(height <= 0 ? 256 : height);
                 Types.writeString(b, lt.isEmpty() ? "default" : lt);
                 out.add(b);
@@ -941,6 +941,7 @@ public final class LceToJava {
             }
             case 0x3D -> { // level event
                 final int r = in.readerIndex();
+                if (in.readableBytes() < 18) throw new IndexOutOfBoundsException("level event not complete yet"); // a sound would play again
                 if (in.getInt(r) == DoorSounds.EVENT && this.sounds != null) {
                     final int x = in.getInt(r + 4), y = in.getUnsignedByte(r + 8), z = in.getInt(r + 9);
                     final int event = DoorSounds.event(this.chunkCache.blockAt(this.dimension, x, y, z), this.chunkCache.blockAt(this.dimension, x, y - 1, z));

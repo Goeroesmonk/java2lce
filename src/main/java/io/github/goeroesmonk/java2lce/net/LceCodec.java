@@ -596,6 +596,7 @@ public final class LceCodec extends ChannelDuplexHandler {
             Types.writeVarInt(framed, packet.readableBytes() + idLen);
             Types.writeVarInt(framed, id);
             framed.writeBytes(packet);
+            if (id == 0x09) otherWorld();
             if (id == 0x35 && !doorTop) noteBlockUpdate(changeKey, changeAir);
             if (id == 0x35) {
                 if (changeAir) this.finished.remove(changeKey);
@@ -634,8 +635,9 @@ public final class LceCodec extends ChannelDuplexHandler {
                 // Door top (0x35): LCE answers a click on a door's top half with that (unchanged) top half first and sends the changed
                 // bottom half a tick later. Java clients draw the door from the bottom half, so the door flicked back.
                 // Hand the top half over after the bottom half.
+                final int world = this.worlds;
                 ctx.executor().schedule(() -> {
-                    if (ctx.channel().isActive() && this.state == State.PLAY) {
+                    if (ctx.channel().isActive() && this.state == State.PLAY && world == this.worlds) {
                         ctx.fireChannelRead(framed);
                     } else {
                         framed.release();
@@ -649,6 +651,27 @@ public final class LceCodec extends ChannelDuplexHandler {
         } finally {
             packet.release();
         }
+    }
+
+    /** Counts the respawns. */
+    private int worlds;
+
+    /** A respawn or another dimension: what was dug in the old one is not to be dug or shown in the new one. */
+    private void otherWorld() {
+        this.worlds++;
+        cancelStopRetry();
+        if (this.pendingAbort != null) {
+            this.pendingAbort.release();
+            this.pendingAbort = null;
+        }
+        for (final HeldChange h : this.heldChanges.values()) {
+            h.timer.cancel(false);
+            h.packet.release();
+        }
+        this.heldChanges.clear();
+        this.stopped.clear();
+        this.finished.clear();
+        this.openDig = null;
     }
 
     private boolean sendingLater;
