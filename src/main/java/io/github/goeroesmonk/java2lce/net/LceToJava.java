@@ -266,9 +266,34 @@ public final class LceToJava {
         Runnable r;
         while ((r = this.before.poll()) != null) r.run();
         for (ByteBuf b : list) this.chunkCache.watch(this.dimension, b); // block changes etc. into the kept chunks
+        for (ByteBuf b : list) turnPortals(b); // after all of them: a new portal comes as six blocks
         for (ByteBuf b : list) out.accept(b);
         while ((r = this.after.poll()) != null) r.run();
         return true;
+    }
+
+    /** The direction of the portal blocks in a block change packet, see {@link ChunkConverter#portalAxis}. */
+    private void turnPortals(final ByteBuf b) {
+        final int r = b.readerIndex(), id = b.getUnsignedByte(r);
+        if (id == 0x35) {
+            if (b.getShort(r + 10) == ChunkConverter.PORTAL) b.setByte(r + 12, portalAxis(b.getInt(r + 1), b.getUnsignedByte(r + 5), b.getInt(r + 6)));
+        } else if (id == 0x34) {
+            final int x = b.getInt(r + 1) << 4, z = b.getInt(r + 5) << 4, count = b.getUnsignedShort(r + 9);
+            for (int i = r + 15; i < r + 15 + count * 4; i += 4) {
+                final int rec = b.getInt(i);
+                if (((rec >>> 4) & 0xFFF) != ChunkConverter.PORTAL) continue;
+                b.setInt(i, rec & ~15 | portalAxis(x + (rec >>> 28), (rec >>> 16) & 0xFF, z + ((rec >>> 24) & 15)));
+            }
+        }
+    }
+
+    private int portalAxis(final int x, final int y, final int z) {
+        return ChunkConverter.portalAxis(blockId(x - 1, y, z), blockId(x + 1, y, z), blockId(x, y, z - 1), blockId(x, y, z + 1));
+    }
+
+    private int blockId(final int x, final int y, final int z) {
+        final int block = this.chunkCache.blockAt(this.dimension, x, y, z);
+        return block < 0 ? -1 : block >> 4;
     }
 
     private boolean translate0(final int id, final ByteBuf in, final List<ByteBuf> out) throws Exception {

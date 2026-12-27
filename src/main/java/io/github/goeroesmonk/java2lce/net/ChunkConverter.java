@@ -95,7 +95,33 @@ public final class ChunkConverter {
         return out;
     }
 
+    static final int PORTAL = 90;
+    private static final int OBSIDIAN = 49;
+
+    /**
+     * The direction of a nether portal block, 1 = along x, 2 = along z. LCE does not store it (always 0), its client looks
+     * at the blocks around it. ViaLegacy only looks for obsidian at x - 1 and x + 1: wrong for a portal at a chunk border
+     * (the other chunk is not there yet) and next to other obsidian. The block ids around it, -1 = unknown.
+     */
+    static int portalAxis(final int west, final int east, final int north, final int south) {
+        return portalScore(west) + portalScore(east) >= portalScore(north) + portalScore(south) ? 1 : 2;
+    }
+
+    private static int portalScore(final int id) {
+        return id == PORTAL ? 3 : id == OBSIDIAN ? 1 : 0; // a portal is two wide: one portal block and the frame
+    }
+
+    private static void turnPortals(final int ys, final byte[] buf) {
+        final int end = Math.min(256 * ys, buf.length);
+        for (int i = 0; i < end; i++) {
+            if (buf[i] != PORTAL) continue;
+            final int x = i & 15, z = (i >> 4) & 15;
+            setDataAt(buf, ys, x, z, i >> 8, portalAxis(x > 0 ? buf[i - 1] : -1, x < 15 ? buf[i + 1] : -1, z > 0 ? buf[i - 16] : -1, z < 15 ? buf[i + 16] : -1));
+        }
+    }
+
     public static Sections sections(final int ys, final byte[] buf, final boolean skyLight) {
+        turnPortals(ys, buf);
         final int tileCount = 256 * ys;
         final int lowerSpan = Math.min(ys, SECTION_HEIGHT);
         final int upperSpan = Math.max(0, ys - SECTION_HEIGHT);
