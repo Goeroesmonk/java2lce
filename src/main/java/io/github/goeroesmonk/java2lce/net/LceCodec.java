@@ -76,15 +76,19 @@ public final class LceCodec extends ChannelDuplexHandler {
         }
         this.toJava.toServer = packet -> toServer(ctx, packet);
         this.toLce = new JavaToLce(ctx.alloc(), this.toJava);
-        this.toJava.recipes = new RecipePlacer(ctx.alloc(), packet -> toServer(ctx, packet),
-                // after the packets of this read: the client drops it when the window comes later
-                recipe -> ctx.executor().schedule(() -> {
-                    if (ctx.channel().isActive()) RecipeBook.ghost(ctx.channel(), Math.max(this.toJava.craftingWindow, 0), recipe);
-                }, 50, TimeUnit.MILLISECONDS), this.config.debug());
         this.toJava.items = new PlayerItems(() -> {
             final ProxyConnection proxy = ProxyConnection.fromChannel(ctx.channel());
             return proxy == null ? null : proxy.getUserConnection();
         }, this.config.debug());
+        this.toJava.crafting = new CraftingTracker(ctx.alloc(), packet -> {
+            if (this.state == State.PLAY && ctx.channel().isActive()) toVia(ctx, packet);
+            else packet.release();
+        }, packet -> toServer(ctx, packet), ctx.executor(), this.toJava.items, this.config.debug());
+        this.toJava.recipes = new RecipePlacer(ctx.alloc(), this.toJava.crafting, packet -> toServer(ctx, packet),
+                // after the packets of this read: the client drops it when the window comes later
+                (window, recipe) -> ctx.executor().schedule(() -> {
+                    if (ctx.channel().isActive()) RecipeBook.ghost(ctx.channel(), window, recipe);
+                }, 50, TimeUnit.MILLISECONDS), this.config.debug());
     }
 
     @Override
@@ -218,7 +222,15 @@ public final class LceCodec extends ChannelDuplexHandler {
             }
             if (this.stream != null) this.stream.discardSomeReadBytes();
         } catch (Throwable t) {
-            Logger.LOGGER.error("LCE connection error", t);
+            String last = "";
+            // those with a message of their own have it already
+            if (this.stream != null && !String.valueOf(t.getMessage()).contains("Last packets")) {
+                try {
+                    last = history();
+                } catch (Throwable ignored) {
+                }
+            }
+            Logger.LOGGER.error("LCE connection error" + last, t);
             fail(ctx, "§cLCE protocol error: " + t.getMessage());
         }
     }
@@ -824,6 +836,7 @@ public final class LceCodec extends ChannelDuplexHandler {
     }
 
     private void toServer(final ChannelHandlerContext ctx, final ByteBuf packet) {
+        if (this.toJava.crafting != null) this.toJava.crafting.sent(packet);
         ctx.writeAndFlush(frame(ctx, packet));
     }
 
@@ -946,7 +959,7 @@ public final class LceCodec extends ChannelDuplexHandler {
         if (this.state != State.PLAY || !this.ctx.channel().isActive()) return;
         final RecipePlacer recipes = this.toJava.recipes;
         try {
-            recipes.place(window, recipe, all, this.toJava.craftingWindow);
+            recipes.place(window, recipe, all);
         } catch (Exception e) {
             Logger.LOGGER.warn("LCE: could not place a recipe: " + e);
             return;
@@ -1158,6 +1171,7 @@ public final class LceCodec extends ChannelDuplexHandler {
             Logger.LOGGER.info("[LCE] client 0x" + Integer.toHexString(id) + (lce == null ? " dropped" : " -> LCE " + ByteBufUtil.hexDump(lce, lce.readerIndex(), Math.min(lce.readableBytes(), 48))));
         }
         if (lce != null) {
+            if (this.toJava.crafting != null) this.toJava.crafting.sent(lce);
             out.writeInt(lce.readableBytes());
             out.writeBytes(lce);
             lce.release();

@@ -74,6 +74,8 @@ public final class LceToJava {
     PlayerItems items;
     /** Recipe book clicks. */
     RecipePlacer recipes;
+    /** What is in the inventory and the crafting table. */
+    CraftingTracker crafting;
     /** 0 survival, 1 creative, 2 adventure. */
     int gameMode;
     /** Our user name (for our own player list entry). */
@@ -348,6 +350,7 @@ public final class LceToJava {
                 this.dimension = dim;
                 this.gameMode = gm & 7;
                 if (this.items != null) this.items.respawned();
+                if (this.crafting != null) this.crafting.respawned();
                 this.expectSpawn = true;
                 this.loadedChunks.clear();
                 if (this.edge != null) this.edge.respawn();
@@ -926,6 +929,10 @@ public final class LceToJava {
                 else if (type >= 13 && type <= 16) javaType = 0;
                 else if (type == 17) javaType = 9;
                 this.craftingWindow = javaType == 1 ? windowId : (this.craftingWindow == windowId ? -1 : this.craftingWindow);
+                if (this.recipes != null) this.recipes.closed();
+                if (this.crafting != null) {
+                    this.crafting.opened(windowId, javaType == 1 ? CraftingMenu.Kind.TABLE : javaType == 2 ? CraftingMenu.Kind.FURNACE : null);
+                }
                 final ByteBuf b = pkt(0x64);
                 b.writeByte(windowId);
                 b.writeByte(javaType);
@@ -938,6 +945,7 @@ public final class LceToJava {
             case 0x65 -> {
                 if (in.getUnsignedByte(in.readerIndex()) == this.craftingWindow) this.craftingWindow = -1;
                 if (this.recipes != null) this.recipes.closed();
+                if (this.crafting != null) this.crafting.closedByServer();
                 copy(in, out, id, "b");
             }
             case 0x67 -> {
@@ -949,7 +957,10 @@ public final class LceToJava {
                     final int item = in.readerIndex();
                     Types.itemLceToJava(in, b); // first: throws when the packet is not all there
                     if (this.items != null) this.items.serverSlot(window, slot, in.duplicate().readerIndex(item));
-                    if (this.recipes != null && window == -1) this.recipes.cursor(in.duplicate().readerIndex(item));
+                    if (this.crafting != null && !this.crafting.serverSlot(window, slot, in.duplicate().readerIndex(item))) {
+                        b.release();
+                        return true;
+                    }
                 } catch (Exception | Error e) {
                     b.release();
                     throw e;
@@ -966,7 +977,7 @@ public final class LceToJava {
                     final int items = in.readerIndex();
                     for (int i = 0; i < count; i++) Types.itemLceToJava(in, b);
                     if (this.items != null) this.items.serverWindow(window, count, in.duplicate().readerIndex(items));
-                    if (this.recipes != null) this.recipes.window(window, count, in.duplicate().readerIndex(items));
+                    if (this.crafting != null) this.crafting.serverWindow(window, count, in.duplicate().readerIndex(items));
                 } catch (Exception | Error e) {
                     b.release();
                     throw e;
@@ -976,7 +987,10 @@ public final class LceToJava {
             case 0x69 -> copy(in, out, id, "bss");
             case 0x6A -> { // answer to a click
                 final int window = in.readByte(), uid = in.readShort(), accepted = in.readByte();
-                if (this.recipes != null && this.recipes.answer(window, uid, accepted != 0)) return true;
+                if (this.crafting != null) {
+                    this.crafting.answer(window, uid, accepted != 0);
+                    if (CraftingTracker.own(uid)) return true; // the client does not know this click
+                }
                 out.add(pkt(0x6A).writeByte(window).writeShort(uid).writeByte(accepted));
             }
             case 0x6B -> {
@@ -1211,11 +1225,11 @@ public final class LceToJava {
         return true;
     }
 
-    /** Packet ids an LCE server sends (Packet.cpp, receiveOnClient). */
+    /** Packet ids an LCE server sends (Packet.cpp, receiveOnClient; of the moves 10 - 13 it only sends 13). */
     private static final java.util.BitSet SERVER_PACKETS = new java.util.BitSet(256);
 
     static {
-        for (int id : new int[]{0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 16, 17, 18, 20, 22, 23, 24, 25, 26, 28, 29, 30, 31, 32, 33, 34, 35,
+        for (int id : new int[]{0, 1, 2, 3, 4, 5, 6, 8, 9, 13, 16, 17, 18, 20, 22, 23, 24, 25, 26, 28, 29, 30, 31, 32, 33, 34, 35,
                 38, 39, 40, 41, 42, 43, 44, 50, 51, 52, 53, 54, 55, 60, 61, 62, 63, 70, 71, 100, 101, 103, 104, 105, 106, 107, 130, 131, 132,
                 133, 153, 154, 155, 156, 157, 158, 160, 161, 162, 163, 164, 165, 166, 200, 201, 202, 206, 207, 208, 209, 250, 255}) {
             SERVER_PACKETS.set(id);

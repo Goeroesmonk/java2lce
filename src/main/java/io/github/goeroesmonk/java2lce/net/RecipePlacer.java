@@ -12,22 +12,17 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.Consumer;
-import java.util.function.IntConsumer;
 
 /**
- * Puts the items of a recipe into the crafting grid when the player clicks it in the recipe book. The Java client asks
- * the server to do that; LCE servers can't, so the plugin moves the items with normal clicks:
- * <ol>
- *     <li>a click that changes nothing and claims a wrong item: the server answers with the whole window</li>
- *     <li>the clicks, worked out from that window. Each claims the right item, so the server does them one after another</li>
- *     <li>the click of 1. again: the client gets the window with the result</li>
- * </ol>
- * All on the event loop of the connection. The server's answers to these clicks are not for the client.
+ * Puts the items of a recipe into the crafting grid or the furnace when the player clicks it in the recipe book. The Java
+ * client asks the server to do that; LCE servers can't, so the plugin moves the items with normal clicks. It needs to know
+ * what is in the window for that: {@link CraftingTracker} does, or the server is asked first.
+ * All on the event loop of the connection.
  */
 final class RecipePlacer {
 
     private static final int FIRST_UID = 25000, LAST_UID = 32000;
-    private static final int OUTSIDE = -999;
+    private static final int OUTSIDE = CraftingMenu.OUTSIDE;
     private static final long TIMEOUT_MS = 3000;
 
     /** An item as LCE sends it; rest: the length of the NBT and the NBT. */
@@ -46,9 +41,10 @@ final class RecipePlacer {
 
         int max() {
             return switch (this.id) {
-                case 261, 325, 326, 327, 328, 333, 335, 346, 355 -> 1; // bow, buckets, minecart, boat, milk, fishing rod, bed
-                case 323, 332, 344, 368 -> 16; // sign, snowball, egg, ender pearl
-                default -> 64;
+                // soup, doors, buckets, minecarts, saddle, boat, bed, potion, books, enchanted book, horse armor
+                case 282, 324, 326, 327, 328, 329, 330, 333, 335, 342, 343, 355, 373, 386, 387, 403, 407, 408, 417, 418, 419 -> 1;
+                case 323, 325, 332, 344, 368, 383 -> 16; // sign, empty bucket, snowball, egg, ender pearl, spawn egg
+                default -> CraftingMenu.wears(this.id) || this.id >= 2256 && this.id <= 2267 ? 1 : 64; // tools, records
             };
         }
     }
@@ -56,13 +52,15 @@ final class RecipePlacer {
     record Click(int slot, int button, int mode, Stack claim) {
     }
 
-    /** The end of a drag that never started: nothing happens and nothing is clicked, so claiming a stone is wrong. */
-    private static final Click ASK = new Click(OUTSIDE, 2, 5, new Stack(1, 1, 0, new byte[]{-1, -1}));
+    interface Ghost {
+        void show(int window, int recipe);
+    }
 
     private final ByteBufAllocator alloc;
+    private final CraftingTracker tracker;
     private final Consumer<ByteBuf> toServer;
     /** Shows a recipe in the grid that the player has not enough items for. */
-    private final IntConsumer ghost;
+    private final Ghost ghost;
     private final boolean debug;
 
     private int uid = FIRST_UID;
@@ -71,17 +69,16 @@ final class RecipePlacer {
     private int recipeId, window;
     private boolean all;
     private long until;
-    /** The click the server refused (so it sends the window): the last one that was not answered yet, -1 = none. */
-    private int refused = -1;
-    private boolean refusedArrived;
-    private Stack[] slots;
-    private int ghostAfter = -1;
+    /** The click that asks for the window, -1 = not asked. */
+    private int asked = -1;
 
-    RecipePlacer(final ByteBufAllocator alloc, final Consumer<ByteBuf> toServer, final IntConsumer ghost, final boolean debug) {
+    RecipePlacer(final ByteBufAllocator alloc, final CraftingTracker tracker, final Consumer<ByteBuf> toServer, final Ghost ghost, final boolean debug) {
         this.alloc = alloc;
+        this.tracker = tracker;
         this.toServer = toServer;
         this.ghost = ghost;
         this.debug = debug;
+        tracker.ready = this::next;
     }
 
     private static boolean installed;
@@ -108,41 +105,59 @@ final class RecipePlacer {
         }
     }
 
-    /** The player clicked a recipe; craftingWindow: the open crafting table, -1 = none. */
-    void place(final int window, final int id, final boolean all, final int craftingWindow) throws Exception {
+    /** The player clicked a recipe. */
+    void place(final int window, final int id, final boolean all) throws Exception {
         final List<RecipeBook.Recipe> recipes = RecipeBook.recipes();
-        if (id < 0 || id >= recipes.size() || (window != 0 && window != craftingWindow) || (window == 0 && craftingWindow >= 0)) return;
-        final long now = System.currentTimeMillis();
-        if (this.refused >= 0 && now < this.until) return; // still busy with the last one
-        final RecipeBook.Recipe r = recipes.get(id);
-        if (cells(r, window == 0 ? 2 : 3) == null) return;
-        this.recipe = r;
+        final CraftingTracker.Prediction p = this.tracker.predict(window);
+        if (p == null || id < 0 || id >= recipes.size() || cells(recipes.get(id), p.menu().kind) == null) return;
+        final long now = CraftingTracker.clock.getAsLong();
+        if (this.recipe != null && now < this.until) return; // still busy with the last one
+        this.recipe = recipes.get(id);
         this.recipeId = id;
         this.window = window;
         this.all = all;
         this.until = now + TIMEOUT_MS;
-        askWindow();
+        this.asked = -1;
+        next();
     }
 
     /** Asks again when the server did not answer: it ignores clicks until the client confirmed a wrong one. */
     void retry() {
         // the same number again: when the first one did arrive, the server ignores this one and its answer still fits
-        if (this.recipe != null && this.refused >= 0 && !this.refusedArrived) send(ASK, this.refused);
+        if (this.recipe != null && this.asked >= 0) this.toServer.accept(this.tracker.ask(this.window, this.asked));
     }
 
     void closed() {
         this.recipe = null;
-        this.refused = -1;
-        this.refusedArrived = false;
-        this.slots = null;
-        this.ghostAfter = -1;
+        this.asked = -1;
     }
 
-    private void askWindow() {
-        this.refusedArrived = false;
-        this.slots = null;
-        this.refused = nextUid();
-        send(ASK, this.refused);
+    /** Fills the recipe in as soon as it is known what is in the window. */
+    private void next() {
+        if (this.recipe == null) return;
+        final CraftingTracker.Prediction p = this.tracker.predict(this.window);
+        if (p == null || CraftingTracker.clock.getAsLong() > this.until) {
+            closed();
+            return;
+        }
+        if (p.ignoring()) return; // comes back when the server listens again
+        // the furnace works while its window is open: always ask what is in there
+        if (!p.menu().sure || p.menu().dragging() || (this.asked < 0 && p.menu().kind == CraftingMenu.Kind.FURNACE)) {
+            this.asked = nextUid();
+            this.toServer.accept(this.tracker.ask(this.window, this.asked));
+            return;
+        }
+        final RecipeBook.Recipe r = this.recipe;
+        closed();
+        final Plan plan = new Plan(p.menu().slots, p.menu().cursor, p.menu().kind);
+        final boolean enough = plan.recipe(r, this.all);
+        if (this.debug) {
+            Logger.LOGGER.info("[LCE] Recipe " + this.recipeId + (this.all ? " (all)" : "") + ": " + (enough ? "" : "not enough items, ") + plan.clicks.size() + " clicks");
+        }
+        for (Click c : plan.clicks) send(c, nextUid());
+        this.tracker.done(this.window);
+        this.tracker.show(2);
+        if (!enough) this.ghost.show(this.window, this.recipeId);
     }
 
     private int nextUid() {
@@ -153,78 +168,16 @@ final class RecipePlacer {
     private void send(final Click c, final int uid) {
         final ByteBuf b = this.alloc.buffer(16);
         b.writeByte(0x66).writeByte(this.window).writeShort(c.slot).writeByte(c.button).writeShort(uid).writeByte(c.mode);
-        if (c.claim == null) b.writeShort(-1);
-        else b.writeShort(c.claim.id).writeByte(c.claim.count).writeShort(c.claim.damage).writeBytes(c.claim.rest);
+        CraftingTracker.write(c.claim, b);
         this.toServer.accept(b);
-    }
-
-    // ------------------------------------------------------------------ from the server
-
-    /** The server's answer to a click; true when it was one of ours (the client does not know it). */
-    boolean answer(final int window, final int uid, final boolean accepted) {
-        if (uid < FIRST_UID || uid > LAST_UID) return false;
-        if (accepted) return true;
-        if (uid != this.refused) {
-            // One of the moves went wrong (the server knew something else than we thought) and the rest is ignored: the
-            // server sends the window now, the client shows how far it got.
-            if (this.debug) Logger.LOGGER.info("[LCE] Recipe: the server refused a click");
-            this.recipe = null;
-            this.ghostAfter = -1;
-            this.refused = uid;
-        }
-        this.refusedArrived = true;
-        return true;
-    }
-
-    /** The whole window, items as LCE sends them. */
-    void window(final int window, final int count, final ByteBuf in) {
-        if (!this.refusedArrived || window != this.window) return;
-        final Stack[] all = new Stack[count];
-        for (int i = 0; i < count; i++) all[i] = read(in);
-        this.slots = all;
-    }
-
-    /** The item on the cursor: comes after the window, now everything is known. */
-    void cursor(final ByteBuf in) {
-        if (!this.refusedArrived || this.slots == null) return;
-        final Stack cursor = read(in);
-        final Stack[] slots = this.slots;
-        this.slots = null;
-        // the server ignores clicks until it is told that the window arrived
-        this.toServer.accept(this.alloc.buffer(5).writeByte(0x6A).writeByte(this.window).writeShort(this.refused).writeByte(1));
-        this.refused = -1;
-        this.refusedArrived = false;
-        if (this.recipe == null) { // the last window
-            if (this.ghostAfter >= 0) this.ghost.accept(this.ghostAfter);
-            this.ghostAfter = -1;
-            return;
-        }
-        final RecipeBook.Recipe r = this.recipe;
-        this.recipe = null;
-        final Plan plan = new Plan(slots, cursor, this.window == 0);
-        final boolean enough = plan.recipe(r, this.all);
-        if (this.debug) {
-            Logger.LOGGER.info("[LCE] Recipe " + this.recipeId + (this.all ? " (all)" : "") + ": " + (enough ? "" : "not enough items, ") + plan.clicks.size() + " clicks");
-        }
-        if (!enough) this.ghostAfter = this.recipeId;
-        for (Click c : plan.clicks) send(c, nextUid());
-        this.until = System.currentTimeMillis() + TIMEOUT_MS;
-        askWindow();
-    }
-
-    private static Stack read(final ByteBuf in) {
-        final int id = in.readShort();
-        if (id < 0) return null;
-        final int count = in.readByte(), damage = in.readShort(), length = in.getShort(in.readerIndex());
-        final byte[] rest = new byte[2 + Math.max(length, 0)];
-        in.readBytes(rest);
-        return new Stack(id, count, damage, rest);
     }
 
     // ------------------------------------------------------------------ the clicks
 
     /** The items each slot of the grid takes ("-" = none), null when the recipe does not fit. */
-    private static String[] cells(final RecipeBook.Recipe r, final int size) {
+    private static String[] cells(final RecipeBook.Recipe r, final CraftingMenu.Kind kind) {
+        if (kind == CraftingMenu.Kind.FURNACE) return r.type().equals("smelting") ? new String[]{r.slots().get(0)} : null;
+        final int size = kind == CraftingMenu.Kind.INVENTORY ? 2 : 3;
         final String[] cells = new String[size * size];
         Arrays.fill(cells, "-");
         final List<String> slots = r.slots();
@@ -235,7 +188,7 @@ final class RecipePlacer {
             if (slots.size() > cells.length) return null;
             for (int i = 0; i < slots.size(); i++) cells[i] = slots.get(i);
         } else {
-            return null; // furnace
+            return null; // only in the furnace
         }
         return cells;
     }
@@ -246,22 +199,25 @@ final class RecipePlacer {
         final List<Click> clicks = new ArrayList<>();
         final Stack[] slots;
         Stack cursor;
-        private final int size, first;
+        private final CraftingMenu.Kind kind;
+        /** The first slots of the grid (or what is smelted) and of the player's items. */
+        private final int grid, first;
 
-        Plan(final Stack[] slots, final Stack cursor, final boolean inventory) {
+        Plan(final Stack[] slots, final Stack cursor, final CraftingMenu.Kind kind) {
             this.slots = slots;
             this.cursor = cursor;
-            this.size = inventory ? 2 : 3;
-            this.first = inventory ? 9 : 10; // after the grid (and the armor): 27 slots and the hotbar
+            this.kind = kind;
+            this.grid = kind == CraftingMenu.Kind.FURNACE ? 0 : 1;
+            this.first = kind.slots - 36;
         }
 
         /** False when there are not enough items (or no room for what was in the grid). */
         boolean recipe(final RecipeBook.Recipe r, final boolean all) {
-            final String[] cells = cells(r, this.size);
+            final String[] cells = cells(r, this.kind);
             if (cells == null || this.slots.length < this.first + 36) return false;
             if (this.cursor != null && !putAway()) return false;
             if (!all && inGrid(cells)) return add(cells);
-            for (int i = 1; i <= cells.length; i++) {
+            for (int i = this.grid; i < this.grid + cells.length; i++) {
                 if (this.slots[i] == null) continue;
                 left(i);
                 if (!putAway()) {
@@ -285,7 +241,7 @@ final class RecipePlacer {
         private boolean add(final String[] cells) {
             final Stack[] choice = new Stack[cells.length];
             for (int i = 0; i < cells.length; i++) {
-                final Stack s = this.slots[i + 1];
+                final Stack s = this.slots[this.grid + i];
                 if (s == null) continue;
                 if (s.count >= s.max()) return true; // full
                 choice[i] = s;
@@ -302,7 +258,7 @@ final class RecipePlacer {
 
         private boolean inGrid(final String[] cells) {
             for (int i = 0; i < cells.length; i++) {
-                final Stack s = this.slots[i + 1];
+                final Stack s = this.slots[this.grid + i];
                 if (s == null ? !cells[i].equals("-") : !fits(cells[i], s)) return false;
             }
             return true;
@@ -371,22 +327,22 @@ final class RecipePlacer {
             int least = 64;
             for (int i = 0; i < need.length; i++) {
                 if (need[i] <= 0) continue;
-                open.add(i + 1);
+                open.add(this.grid + i);
                 least = Math.min(least, need[i]);
             }
             final int each = this.cursor.count / open.size();
             if (open.size() > 1 && each >= 1 && each <= least) {
                 drag(open, each);
-                for (int slot : open) need[slot - 1] -= each;
+                for (int slot : open) need[slot - this.grid] -= each;
                 return;
             }
             final int target = most(need);
             if (this.cursor.count <= need[target]) {
                 need[target] -= this.cursor.count;
-                left(target + 1);
+                left(this.grid + target);
             } else {
                 need[target]--;
-                right(target + 1);
+                right(this.grid + target);
             }
         }
 

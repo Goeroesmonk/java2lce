@@ -170,6 +170,17 @@ public final class JavaToLce {
                 final boolean gridDragEnd = dragEnd && this.dragWindow == window;
                 if (clickType != 5 || (button & 3) != 1) this.dragWindow = -1; // a new drag, its end or another click
                 else if (inGrid) this.dragWindow = window;
+                final CraftingTracker.Claim claim = this.ids.crafting == null ? null : this.ids.crafting.claim(window, slot, button, clickType);
+                if (claim != null) { // the plugin knows better what was clicked (1.17+ clients do not say it)
+                    final ByteBuf ignored = this.alloc.buffer();
+                    try {
+                        Types.itemJavaToLce(in, ignored);
+                    } finally {
+                        ignored.release();
+                    }
+                    CraftingTracker.write(claim.item(), b);
+                    return b;
+                }
                 if (inGrid || gridDragEnd) {
                     // The LCE server never sends the crafting result slot (its clients work it out themselves, newer Java
                     // clients don't). Claim a wrong item: the server still does the click, then sends the whole window
@@ -201,6 +212,7 @@ public final class JavaToLce {
                 final int slot = in.readShort();
                 b.writeShort(slot);
                 if (this.ids.items != null) this.ids.items.creativeSlot(slot, in);
+                if (this.ids.crafting != null) this.ids.crafting.creative();
                 Types.itemJavaToLce(in, b);
                 return b;
             }
