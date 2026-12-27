@@ -7,3 +7,5 @@ pluginManagement {
 
 
 rootProject.name = "java2lce"
+
+include "updater"

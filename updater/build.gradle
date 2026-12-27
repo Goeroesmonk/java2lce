@@ -1,0 +1,24 @@
+plugins {
+    id "java"
+}
+
+base {
+    archivesName = "java2lce-updater"
+}
+
+version = rootProject.version
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(21)
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = "UTF-8"
+    options.release = rootProject.java_version as int
+}
+
+dependencies {
+    compileOnly files(rootProject.layout.buildDirectory.file("viaproxy/ViaProxy-${rootProject.viaproxy_version}.jar")) {
+        builtBy ":downloadViaProxy"
+    }
+}

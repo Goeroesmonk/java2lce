@@ -39,6 +39,14 @@ Your user name is the one of your Java client (with `proxy-online-mode` off, any
   pick block and putting on armor with a right click work, although LCE servers do not send what is needed for them.
 - Server list: shows the player count of the server.
 
+## Automatic updates
+
+Put `java2lce-updater.jar` (from the [`latest`](../../releases/tag/latest) release) in ViaProxy's `plugins` folder. At startup and every 10 minutes it
+downloads the newest build, and if it differs it replaces `java2lce*.jar` and restarts ViaProxy, dropping connected players.
+Under systemd or Docker set `restart: "exit"` in `plugins/java2lce-updater/config.yml` and let the service restart it.
+
+The updater works on Linux. Windows locks loaded jars, so there it only logs that it could not replace the plugin.
+
 ## Config
 
 `plugins/java2lce/config.yml` (an old `config.properties` is taken over automatically), texts in `messages.yml`:
