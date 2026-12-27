@@ -25,8 +25,8 @@ final class ChunkCache {
         final byte[] compressed; // null: empty chunk
         final int ys;
         final Map<Integer, Integer> edits = new HashMap<>();   // y << 8 | z << 4 | x -> id << 4 | data
-        boolean relight;  // blocks in or next to it changed: the light the server sent is old
-        byte[] lit;       // the data with the changes and the right light (deflated), null when it has to be worked out
+        Boolean lightChanged; // a changed block lets through or gives other light than the one before, null = not looked at
+        byte[] lit;           // the data with the changes and the right light (deflated), null when it has to be worked out
         int litYs;
         final Map<Integer, byte[]> tiles = new LinkedHashMap<>(); // (y << 8 | z << 4 | x) << 1 | sign -> 1.6.4 packet
 
@@ -43,6 +43,44 @@ final class ChunkCache {
         }
     };
 
+    private static final int UNPACKED = 32;
+    /** The last chunks that were unpacked, as the server sent them: one is often needed many times in a row. Not to be changed. */
+    private final Map<Kept, byte[]> unpacked = new LinkedHashMap<>(64, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(final Map.Entry<Kept, byte[]> eldest) {
+            return size() > UNPACKED;
+        }
+    };
+
+    private byte[] unpacked(final Kept k) throws Exception {
+        byte[] data = this.unpacked.get(k);
+        if (data == null) {
+            data = k.compressed == null ? new byte[0] : ChunkConverter.decompress(k.compressed);
+            this.unpacked.put(k, data);
+        }
+        return data;
+    }
+
+    /** The changes in a chunk change its light (dirt that turns into grass does not). */
+    private boolean lightChanged(final Kept k) throws Exception {
+        if (k.lightChanged == null) {
+            boolean changed = false;
+            if (!k.edits.isEmpty()) {
+                final byte[] before = unpacked(k);
+                for (Map.Entry<Integer, Integer> edit : k.edits.entrySet()) {
+                    final int at = edit.getKey(); // y << 8 | z << 4 | x, as in the data
+                    final int old = at >> 8 < k.ys && at < before.length ? before[at] & 0xFF : 0;
+                    if (ChunkLight.differs(old, edit.getValue() >> 4)) {
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            k.lightChanged = changed;
+        }
+        return k.lightChanged;
+    }
+
     private static long key(final int dim, final int cx, final int cz) {
         return ((long) (dim & 0xFF) << 56) | ((long) (cx & 0xFFFFFFF) << 28) | (cz & 0xFFFFFFFL);
     }
@@ -54,9 +92,7 @@ final class ChunkCache {
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
                 final Kept near = this.chunks.get(key(dim, cx + dx, cz + dz));
-                if (near == null) continue;
-                near.lit = null;
-                if (!near.edits.isEmpty()) kept.relight = true;
+                if (near != null) near.lit = null;
             }
         }
     }
@@ -69,14 +105,29 @@ final class ChunkCache {
     boolean restore(final int dim, final int cx, final int cz, final ByteBufAllocator alloc, final List<ByteBuf> out) throws Exception {
         final Kept e = this.chunks.get(key(dim, cx, cz));
         if (e == null) return false;
-        if (!e.relight) {
-            out.add(ChunkConverter.fullChunk(alloc, cx, cz, e.ys, e.compressed == null ? new byte[0] : ChunkConverter.decompress(e.compressed), dim == 0));
+        final byte[] data;
+        int ys = e.ys;
+        if (e.lit != null) {
+            data = inflate(e.lit);
+            ys = e.litYs;
+        } else if (lightChangedNear(dim, cx, cz)) {
+            data = relit(e, dim, cx, cz);
+            ys = e.litYs;
         } else {
-            final byte[] data = e.lit != null ? inflate(e.lit) : relit(e, dim, cx, cz);
-            out.add(ChunkConverter.fullChunk(alloc, cx, cz, e.litYs, data, dim == 0));
+            ys = height(e.ys, e.edits);
+            data = applied(unpacked(e), e.ys, ys, e.edits);
         }
+        out.add(ChunkConverter.fullChunk(alloc, cx, cz, ys, data, dim == 0));
         for (byte[] tile : e.tiles.values()) out.add(alloc.buffer(tile.length).writeBytes(tile));
         return true;
+    }
+
+    private boolean lightChangedNear(final int dim, final int cx, final int cz) throws Exception {
+        for (int i = 0; i < 9; i++) {
+            final Kept k = this.chunks.get(key(dim, cx + i % 3 - 1, cz + i / 3 - 1));
+            if (k != null && lightChanged(k)) return true;
+        }
+        return false;
     }
 
     /** The data of a kept chunk with the changes since, also in the light. */
@@ -85,7 +136,7 @@ final class ChunkCache {
         for (int i = 0; i < 9; i++) {
             final Kept k = this.chunks.get(key(dim, cx + i % 3 - 1, cz + i / 3 - 1));
             if (k == null) continue;
-            final byte[] before = k.compressed == null ? new byte[0] : ChunkConverter.decompress(k.compressed);
+            final byte[] before = unpacked(k);
             final int ys = height(k.ys, k.edits);
             columns[i] = new ChunkLight.Column(before, k.ys, k.edits.isEmpty() && i != 4 ? before : applied(before, k.ys, ys, k.edits), ys);
         }
@@ -212,7 +263,7 @@ final class ChunkCache {
         if (edit != null) return edit;
         if (e.compressed == null || y >= e.ys) return 0;
         try {
-            final byte[] data = ChunkConverter.decompress(e.compressed);
+            final byte[] data = unpacked(e);
             final int i = y * 256 + (z & 15) * 16 + (x & 15);
             return i >= data.length ? 0 : (data[i] & 0xFF) << 4 | Math.max(ChunkConverter.dataAt(data, e.ys, x & 15, z & 15, y), 0);
         } catch (Exception broken) {
@@ -224,19 +275,28 @@ final class ChunkCache {
         final Kept e = this.chunks.get(key(dim, x >> 4, z >> 4));
         if (e == null) return;
         final int k = y << 8 | (z & 15) << 4 | (x & 15);
+        final boolean near = litNear(dim, x >> 4, z >> 4, false);
+        final int old = near ? blockAt(dim, x, y, z) : -1;
         e.edits.put(k, id << 4 | data);
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dz = -1; dz <= 1; dz++) {
-                final Kept near = this.chunks.get(key(dim, (x >> 4) + dx, (z >> 4) + dz));
-                if (near == null) continue;
-                near.relight = true;
-                near.lit = null;
-            }
-        }
+        e.lightChanged = null;
+        e.lit = null; // the block is in there too
+        if (near && (old < 0 || ChunkLight.differs(old >> 4, id))) litNear(dim, x >> 4, z >> 4, true);
         if (id == 0) { // the block is gone: its sign / tile entity too
             e.tiles.remove(k << 1);
             e.tiles.remove(k << 1 | 1);
         }
+    }
+
+    /** Light was worked out in this chunk or one next to it; forgets it when told to. */
+    private boolean litNear(final int dim, final int cx, final int cz, final boolean forget) {
+        boolean any = false;
+        for (int i = 0; i < 9; i++) {
+            final Kept k = this.chunks.get(key(dim, cx + i % 3 - 1, cz + i / 3 - 1));
+            if (k == null || k.lit == null) continue;
+            any = true;
+            if (forget) k.lit = null;
+        }
+        return any;
     }
 
     int size() {

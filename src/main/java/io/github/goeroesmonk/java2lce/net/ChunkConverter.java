@@ -212,6 +212,14 @@ public final class ChunkConverter {
         return (y & 1) == 0 ? buf[idx] & 0x0F : (buf[idx] >> 4) & 0x0F;
     }
 
+    /** The nibbles of a block (y even) and the one above it in one byte, -1 if they are not there; planes as in nibbleAt. */
+    static int lightByte(final byte[] buf, final int ys, final int plane, final int x, final int z, final int y) {
+        final int lower = Math.min(ys, SECTION_HEIGHT) / 2, upper = Math.max(0, ys - SECTION_HEIGHT) / 2;
+        final int idx = 256 * ys + plane * 256 * (lower + upper) + (y < SECTION_HEIGHT ? (x * 16 + z) * lower + (y >> 1)
+                : 256 * lower + (x * 16 + z) * upper + ((y - SECTION_HEIGHT) >> 1));
+        return idx < buf.length ? buf[idx] & 0xFF : -1;
+    }
+
     /** Sets the data (meta) nibble of a block in the LCE chunk data (a kept chunk, ChunkCache). */
     public static void setDataAt(final byte[] buf, final int ys, final int x, final int z, final int y, final int value) {
         setNibbleAt(buf, ys, 0, x, z, y, value);

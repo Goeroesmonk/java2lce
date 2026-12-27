@@ -31,6 +31,10 @@ final class ChunkLight {
         EMISSION[90] = 11;
     }
 
+    static boolean differs(final int a, final int b) {
+        return a != b && (OPACITY[a & 0xFF] != OPACITY[b & 0xFF] || EMISSION[a & 0xFF] != EMISSION[b & 0xFF]);
+    }
+
     /** A chunk as the server sent it, and with the changes since (blocks, data; its light is still the old one). */
     record Column(byte[] before, int beforeYs, byte[] now, int ys) {
     }
@@ -60,29 +64,30 @@ final class ChunkLight {
     static boolean relight(final Column[] columns, final boolean sky) {
         int height = 16;
         for (Column c : columns) if (c != null) height = Math.max(height, c.ys);
-        final ChunkLight l = new ChunkLight(height);
         int[] changed = new int[256];
-        int count = 0;
+        int count = 0, top = 0;
+        for (int i = 0; i < 9; i++) {
+            final Column c = columns[i];
+            if (c == null || c.now == c.before) continue;
+            final int end = Math.min(256 * c.ys, c.now.length), beforeEnd = Math.min(256 * c.beforeYs, c.before.length);
+            for (int from = 0; from < end; from++) { // y * 256 + z * 16 + x
+                if (from < beforeEnd && c.now[from] == c.before[from]) continue;
+                if (!differs(c.now[from], from < beforeEnd ? c.before[from] : 0)) continue;
+                if (count == changed.length) changed = Arrays.copyOf(changed, count * 2);
+                changed[count++] = at(i, from & 15, from >> 8, from >> 4 & 15);
+                top = Math.max(top, from >> 8);
+            }
+        }
+        if (count == 0) return false;
+        // light goes up 15 blocks at most: what is higher stays as it is
+        final ChunkLight l = new ChunkLight(Math.min(height, top + 17));
         for (int i = 0; i < 9; i++) {
             final Column c = columns[i];
             if (c == null) continue;
             l.known[i] = true;
-            for (int y = 0; y < c.ys; y++) {
-                for (int z = 0; z < 16; z++) {
-                    for (int x = 0; x < 16; x++) {
-                        final int from = y * 256 + z * 16 + x;
-                        final byte now = from < c.now.length ? c.now[from] : 0;
-                        final int at = at(i, x, y, z);
-                        l.ids[at] = now;
-                        final byte old = y < c.beforeYs && from < c.before.length ? c.before[from] : 0;
-                        if (now == old || OPACITY[now & 0xFF] == OPACITY[old & 0xFF] && EMISSION[now & 0xFF] == EMISSION[old & 0xFF]) continue;
-                        if (count == changed.length) changed = Arrays.copyOf(changed, count * 2);
-                        changed[count++] = at;
-                    }
-                }
-            }
+            final int rows = Math.min(Math.min(c.ys, l.height) * 16, c.now.length / 16);
+            for (int row = 0; row < rows; row++) System.arraycopy(c.now, row * 16, l.ids, at(i, 0, row >> 4, row & 15), 16);
         }
-        if (count == 0) return false;
         l.run(columns, 1, changed, count);
         if (sky) l.run(columns, 2, changed, count);
         return true;
@@ -99,11 +104,13 @@ final class ChunkLight {
         for (int i = 0; i < 9; i++) {
             final Column c = columns[i];
             if (c == null) continue;
-            for (int y = 0; y < this.height; y++) {
-                for (int z = 0; z < 16; z++) {
-                    for (int x = 0; x < 16; x++) {
-                        final int v = y < c.beforeYs ? ChunkConverter.nibbleAt(c.before, c.beforeYs, plane, x, z, y) : -1;
-                        this.light[at(i, x, y, z)] = (byte) (v >= 0 ? v : sky ? 15 : 0); // nothing there: open sky
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    int cell = at(i, x, 0, z);
+                    for (int y = 0; y < this.height; y += 2, cell += 2 * LAYER) { // two layers are in one byte
+                        final int b = y < c.beforeYs ? ChunkConverter.lightByte(c.before, c.beforeYs, plane, x, z, y) : -1;
+                        this.light[cell] = (byte) (b >= 0 ? b & 15 : sky ? 15 : 0); // nothing there: open sky
+                        if (y + 1 < this.height) this.light[cell + LAYER] = (byte) (b >= 0 ? b >> 4 : sky ? 15 : 0);
                     }
                 }
             }
@@ -161,7 +168,7 @@ final class ChunkLight {
         }
 
         final Column middle = columns[4];
-        for (int y = 0; y < middle.ys; y++) {
+        for (int y = 0; y < Math.min(middle.ys, this.height); y++) {
             for (int z = 0; z < 16; z++) {
                 for (int x = 0; x < 16; x++) ChunkConverter.setNibbleAt(middle.now, middle.ys, plane, x, z, y, this.light[at(4, x, y, z)]);
             }
