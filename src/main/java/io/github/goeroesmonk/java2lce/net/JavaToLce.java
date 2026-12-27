@@ -74,7 +74,13 @@ public final class JavaToLce {
                 if (!this.ids.tpQuick) LceToJava.debugLog("Teleport: the client did not get there in time, moves go on");
                 this.ids.tpQuick = false;
             } else if (this.ids.tpQuick) {
-                return null; // moves from before the client got the correction
+                if (Math.abs(in.getDouble(in.readerIndex()) - this.ids.tpX) > 0.001
+                        || Math.abs(in.getDouble(in.readerIndex() + 8) - this.ids.tpY) > 0.001
+                        || Math.abs(in.getDouble(in.readerIndex() + 24) - this.ids.tpZ) > 0.001) {
+                    return null; // a move from before the client got the correction
+                }
+                this.ids.tpQuick = false; // the client's answer to it
+                this.ids.tpUntil = 0;
             } else if (this.ids.tpHold) {
                 // The chunks are not there yet: the client falls (or walks off). The LCE server only sends the chunks of a
                 // new position after it accepted a move there, so tell it the player stands at the teleport position.

@@ -49,6 +49,10 @@ final class ChunkCache {
         this.chunks.put(key(dim, cx, cz), new Kept(compressed, ys));
     }
 
+    boolean has(final int dim, final int cx, final int cz) {
+        return this.chunks.containsKey(key(dim, cx, cz));
+    }
+
     /** Sends a kept chunk again (with what changed in it since); false when there is none. */
     boolean restore(final int dim, final int cx, final int cz, final ByteBufAllocator alloc, final List<ByteBuf> out) throws Exception {
         final Kept e = this.chunks.get(key(dim, cx, cz));

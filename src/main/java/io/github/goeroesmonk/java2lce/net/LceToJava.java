@@ -60,8 +60,10 @@ public final class LceToJava {
     private final java.util.Set<Integer> bats = new java.util.HashSet<>();
     /** Locator bar for 1.21.6+ clients, null when off. */
     Locator locator;
-    /** Skins of LCE players (see LceSkins), null when off. */
+    /** Tab list entries (with the skins) of the players. */
     PlayerSkins skins;
+    /** Show the skins of LCE players (see LceSkins). */
+    boolean lceSkins;
     /** Join / leave messages, null when off. */
     Presence presence;
     /** The server sent MC|ForkHello: it tells every client who left (MC|ForkPLeave), and their clients show it. */
@@ -174,6 +176,7 @@ public final class LceToJava {
     long tpUntil;
     /** true until the chunks around the teleport position are there: the client's moves are not sent to the server */
     boolean tpHold;
+    private static final long QUICK_WAIT_MS = 2000;
     /** a small correction: the client's moves are dropped for a moment only (tpUntil) */
     boolean tpQuick;
 
@@ -359,7 +362,8 @@ public final class LceToJava {
                 this.lastMoved.clear();
                 this.bats.clear();
                 this.vehiclePos.clear();
-                this.itemY.clear();
+                this.resting.clear();
+                this.laterChunks.clear();
                 this.vehicleTop.clear();
                 this.riding = -1;
                 if (this.dismountPosition != null) this.dismountPosition.release();
@@ -438,10 +442,11 @@ public final class LceToJava {
                     final double dx = this.clientX - this.tpX, dy = this.clientY - this.tpY, dz = this.clientZ - this.tpZ;
                     if (this.clientMoved && dx * dx + dy * dy + dz * dz < 8 * 8) {
                         // a small correction while walking (the server did not like a move): the client keeps playing;
-                        // only the moves it had already sent with the old position are dropped
+                        // the moves it had already sent are dropped, until it answers with exactly this position. Each
+                        // old move that got through made the server put the player back once more.
                         this.tpQuick = true;
                         this.tpHold = false;
-                        this.tpUntil = System.currentTimeMillis() + 150;
+                        this.tpUntil = System.currentTimeMillis() + QUICK_WAIT_MS;
                     } else {
                         // A real teleport. The client falls through the destination until its chunks are there, and the
                         // server teleports a player back whose moves it does not like (and does it again for every
@@ -492,8 +497,8 @@ public final class LceToJava {
                 this.spawned.add(eid);
                 this.lastMoved.put(eid, ++this.moveCounter); // a new player / mob: counts as moved
                 final String javaName = name.length() > 16 ? name.substring(0, 16) : name;
+                if (this.lceSkins) io.github.goeroesmonk.java2lce.skin.LceSkins.register(javaName, skinId, playerIndex);
                 if (this.skins != null) {
-                    io.github.goeroesmonk.java2lce.skin.LceSkins.register(javaName, skinId, playerIndex);
                     this.before.add(() -> this.skins.beforeSpawn(eid, javaName));
                     this.after.add(() -> this.skins.afterSpawn(eid, javaName));
                 }
@@ -532,15 +537,13 @@ public final class LceToJava {
                 this.rotations.put(eid, new byte[]{yaw, pitch});
                 this.spawned.add(eid);
                 trackVehicle(eid, type == 10 ? 0.35 : type == 1 ? 0.3 : -1, x, y, z); // minecart / boat
-                if (this.debug && type == 2) {
-                    this.itemY.put(eid, y);
-                    itemLog("Item " + eid + " spawned", x, y, z);
-                }
+                if (type == 2) this.resting.put(eid, new int[]{x, y, z}); // dropped item
+                else this.resting.remove(eid);
                 final ByteBuf b = pkt(0x17);
                 b.writeInt(eid(eid));
                 b.writeByte(type);
                 b.writeInt(x);
-                b.writeInt(y);
+                b.writeInt(type == 2 ? surface(y) : y);
                 b.writeInt(z);
                 b.writeByte(pitch);
                 b.writeByte(yaw);
@@ -595,9 +598,10 @@ public final class LceToJava {
                 this.spawned.add(spawnedId);
             }
             case 0x1A -> { // spawn (painting / xp orb / lightning): remember the entity
-                final int spawnedId = in.getInt(in.readerIndex());
-                copy(in, out, id, "eiiis");
-                this.spawned.add(spawnedId);
+                final int orb = in.readInt(), x = in.readInt(), y = in.readInt(), z = in.readInt(), value = in.readShort();
+                this.resting.put(orb, new int[]{x, y, z});
+                out.add(pkt(0x1A).writeInt(eid(orb)).writeInt(x).writeInt(surface(y)).writeInt(z).writeShort(value));
+                this.spawned.add(orb);
             }
             case 0x1B -> copy(in, out, id, "ffbb");
             case 0x1C -> { // velocity
@@ -635,7 +639,7 @@ public final class LceToJava {
                 b.writeByte(ids.length);
                 for (int e : ids) {
                     b.writeInt(eid(e));
-                    this.itemY.remove(e);
+                    this.resting.remove(e);
                     if (this.debug && e == this.riding) debugLog("Riding: the server removed the vehicle " + e + " we sit in");
                     this.rotations.remove(e);
                     this.spawned.remove(e);
@@ -675,14 +679,12 @@ public final class LceToJava {
                 this.spawned.add(eid);
                 if (this.locator != null) this.locator.teleport(eid, x, y, z);
                 moveVehicle(eid, x, y, z, true);
-                if (this.debug && this.itemY.containsKey(eid)) {
-                    this.itemY.put(eid, y);
-                    itemLog("Item " + eid + " teleported", x, y, z);
-                }
+                final boolean item = this.resting.containsKey(eid);
+                if (item) this.resting.put(eid, new int[]{x, y, z});
                 final ByteBuf b = pkt(0x22);
                 b.writeInt(eid(eid));
                 b.writeInt(x);
-                b.writeInt(y);
+                b.writeInt(item ? surface(y) : y);
                 b.writeInt(z);
                 b.writeByte(yaw);
                 b.writeByte(pitch);
@@ -785,6 +787,7 @@ public final class LceToJava {
                 } else if (!visible) {
                     out.add(ChunkConverter.unloadChunk(this.alloc, cx, cz));
                     this.loadedChunks.remove(chunkKey(cx, cz));
+                    this.laterChunks.remove(chunkKey(cx, cz));
                     this.statChunksOut++;
                 } else if (!this.loadedChunks.contains(chunkKey(cx, cz))
                         && this.chunkCache.restore(this.dimension, cx, cz, this.alloc, out)) {
@@ -843,8 +846,12 @@ public final class LceToJava {
                 final int x = in.readInt();
                 final int y = in.readUnsignedByte();
                 final int z = in.readInt();
-                final int block = in.readShort() & 0xFFFF;
-                final int dataLevel = in.readUnsignedByte();
+                int block = in.readShort() & 0xFFFF;
+                int dataLevel = in.readUnsignedByte();
+                if (block == 255) { // "destroyed in creative": air, and the LCE client draws the breaking (handleTileUpdate)
+                    block = 0;
+                    dataLevel &= 0xF0;
+                }
                 if (this.debug) debugLog((block == 64 || block == 71 ? "door " : "") + "block change " + x + " " + y + " " + z + " id " + block + " data " + (dataLevel & 0xF));
                 if (sameLevel((dataLevel >> 4) & 0xF)) {
                     final ByteBuf b = pkt(0x35);
@@ -1689,28 +1696,44 @@ public final class LceToJava {
         out.add(b);
     }
 
-    /** Debug: item entity -> its y in 1/32 blocks, as the server sent it. */
-    private final Map<Integer, Integer> itemY = new HashMap<>();
-    private int itemLogged;
+    /**
+     * Dropped items and experience orbs -> {x, y, z} in 1/32 blocks, as the server sent them. The server rounds positions
+     * down: an item on a block is at 64.12499..., sent as 1/32 lower, so for newer clients its bottom was inside the block
+     * and it fell through until the server sent the position again (every 3 seconds). Block surfaces are at even 1/32: an
+     * odd height is rounded up again.
+     */
+    private final Map<Integer, int[]> resting = new HashMap<>();
 
-    private void itemLog(final String what, final int x, final int y, final int z) {
-        if (this.itemLogged++ > 300) return;
-        final int bx = Math.floorDiv(x, 32), bz = Math.floorDiv(z, 32);
-        final double yy = y / 32.0;
-        debugLog(what + " at " + x / 32.0 + " " + yy + " " + z / 32.0 + " (Java feet " + (yy - 0.125) + "), blocks below: y"
-                + (int) Math.floor(yy - 0.125 - 0.01) + " " + this.chunkCache.blockAt(this.dimension, bx, (int) Math.floor(yy - 0.125 - 0.01), bz)
-                + ", y" + (int) Math.floor(yy - 0.125) + " " + this.chunkCache.blockAt(this.dimension, bx, (int) Math.floor(yy - 0.125), bz));
+    private static int surface(final int y) {
+        return y + (y & 1);
     }
 
-    private void itemMove(final int eid, final byte dy) {
-        final Integer y = this.itemY.get(eid);
-        if (y == null) return;
-        this.itemY.put(eid, y + dy);
-        if (dy != 0 && this.itemLogged++ < 300) debugLog("Item " + eid + " moved y " + dy + "/32, now y " + (y + dy) / 32.0);
+    /** The y move the client gets for a move of an item; Integer.MIN_VALUE when it does not fit a move packet. */
+    private int restingMove(final int[] p, final int dx, final int dy, final int dz) {
+        final int before = surface(p[1]);
+        p[0] += dx;
+        p[1] += dy;
+        p[2] += dz;
+        final int move = surface(p[1]) - before;
+        return move < -128 || move > 127 ? Integer.MIN_VALUE : move;
     }
 
-    private void relMove(final int eid, final byte dx, final byte dy, final byte dz, final List<ByteBuf> out) {
-        if (this.debug) itemMove(eid, dy);
+    private void restingTeleport(final int eid, final int[] p, final List<ByteBuf> out) {
+        final byte[] r = this.rotations.computeIfAbsent(eid, k -> new byte[2]);
+        final ByteBuf b = pkt(0x22);
+        b.writeInt(eid(eid));
+        b.writeInt(p[0]).writeInt(surface(p[1])).writeInt(p[2]);
+        b.writeByte(r[0]).writeByte(r[1]);
+        out.add(b);
+    }
+
+    private void relMove(final int eid, final byte dx, final byte serverDy, final byte dz, final List<ByteBuf> out) {
+        final int[] item = this.resting.get(eid);
+        final int dy = item == null ? serverDy : restingMove(item, dx, serverDy, dz);
+        if (dy == Integer.MIN_VALUE) {
+            restingTeleport(eid, item, out);
+            return;
+        }
         if (this.locator != null) this.locator.move(eid, dx, dy, dz);
         moveVehicle(eid, dx, dy, dz, false);
         final ByteBuf b = pkt(0x1F);
@@ -1737,8 +1760,14 @@ public final class LceToJava {
         out.add(b);
     }
 
-    private void lookMove(final int eid, final byte dx, final byte dy, final byte dz, final byte dYaw, final byte dPitch, final List<ByteBuf> out) {
-        if (this.debug) itemMove(eid, dy);
+    private void lookMove(final int eid, final byte dx, final byte serverDy, final byte dz, final byte dYaw, final byte dPitch, final List<ByteBuf> out) {
+        final int[] item = this.resting.get(eid);
+        final int dy = item == null ? serverDy : restingMove(item, dx, serverDy, dz);
+        if (dy == Integer.MIN_VALUE) {
+            rotate(eid, dYaw, dPitch);
+            restingTeleport(eid, item, out);
+            return;
+        }
         if (this.locator != null) this.locator.move(eid, dx, dy, dz);
         moveVehicle(eid, dx, dy, dz, false);
         final byte[] r = rotate(eid, dYaw, dPitch);
@@ -1960,20 +1989,60 @@ public final class LceToJava {
 
     private void visibleArea(final int minX, final int maxX, final int minZ, final int maxZ, final List<ByteBuf> out) throws Exception {
         if (minX > maxX || minZ > maxZ || (long) maxX - minX > 64 || (long) maxZ - minZ > 64) return; // not plausible
-        int restored = 0;
+        final List<long[]> chunks = new ArrayList<>();
+        final double px = this.spawnPosition != null ? this.spawnPosition.getDouble(1) : this.clientX;
+        final double pz = this.spawnPosition != null ? this.spawnPosition.getDouble(1 + 24) : this.clientZ;
         for (int cz = minZ; cz <= maxZ; cz++) {
             for (int cx = minX; cx <= maxX; cx++) {
-                if (this.loadedChunks.contains(chunkKey(cx, cz))) continue;
-                if (this.edge != null && this.edge.drawsSea(this.dimension, cx, cz)) continue;
-                if (this.chunkCache.restore(this.dimension, cx, cz, this.alloc, out)) {
-                    this.loadedChunks.add(chunkKey(cx, cz));
-                    this.statChunksIn++;
-                    this.statRestored++;
-                    restored++;
-                }
+                if (!wanted(cx, cz) || !this.chunkCache.has(this.dimension, cx, cz)) continue;
+                final double dx = cx * 16 + 8 - px, dz = cz * 16 + 8 - pz;
+                chunks.add(new long[]{(long) (dx * dx + dz * dz), chunkKey(cx, cz)});
             }
         }
-        if (this.debug) debugLog("chunk area " + minX + ".." + maxX + " " + minZ + ".." + maxZ + ": " + restored + " kept chunks sent again");
+        // The closest ones now, the rest bit by bit: it takes seconds to translate them all, and what the server sent
+        // after them (the inventory) had to wait.
+        chunks.sort(java.util.Comparator.comparingLong(c -> c[0]));
+        for (int i = 0; i < chunks.size(); i++) {
+            final long key = chunks.get(i)[1];
+            if (i < CHUNKS_NOW) restore(key, out);
+            else this.laterChunks.add(key);
+        }
+        if (!this.laterChunks.isEmpty() && this.sendLater != null) this.after.add(this.sendLater);
+        if (this.debug) debugLog("chunk area " + minX + ".." + maxX + " " + minZ + ".." + maxZ + ": " + chunks.size() + " kept chunks sent again");
+    }
+
+    private static final int CHUNKS_NOW = 25;
+    /** Kept chunks around a respawn point that are still to be sent (closest first). */
+    private final java.util.LinkedHashSet<Long> laterChunks = new java.util.LinkedHashSet<>();
+    /** Starts sending the laterChunks (set by LceCodec). */
+    Runnable sendLater;
+
+    private boolean wanted(final int cx, final int cz) {
+        return !this.loadedChunks.contains(chunkKey(cx, cz)) && (this.edge == null || !this.edge.drawsSea(this.dimension, cx, cz));
+    }
+
+    private void restore(final long key, final List<ByteBuf> out) throws Exception {
+        final int cx = (int) (key >> 32), cz = (int) key;
+        if (!wanted(cx, cz) || !this.chunkCache.restore(this.dimension, cx, cz, this.alloc, out)) return;
+        this.loadedChunks.add(key);
+        this.statChunksIn++;
+        this.statRestored++;
+    }
+
+    /** The next few of the laterChunks; false when none are left. */
+    boolean laterChunks(final int count, final List<ByteBuf> out) throws Exception {
+        final java.util.Iterator<Long> it = this.laterChunks.iterator();
+        for (int i = 0; i < count && it.hasNext(); i++) {
+            final long key = it.next();
+            it.remove();
+            restore(key, out);
+        }
+        return !this.laterChunks.isEmpty();
+    }
+
+    /** The client's position is what the server thinks too (no teleport on the way, not in a vehicle). */
+    boolean positionKnown() {
+        return this.clientMoved && this.riding < 0 && !this.tpHold && this.tpUntil == 0;
     }
 
     private void blockRegion(final ByteBuf in, final List<ByteBuf> out) throws Exception {

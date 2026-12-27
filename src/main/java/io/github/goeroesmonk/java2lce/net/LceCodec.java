@@ -68,13 +68,13 @@ public final class LceCodec extends ChannelDuplexHandler {
         this.stream = ctx.alloc().buffer();
         this.toJava = new LceToJava(ctx.alloc(), this.config.debug());
         if (this.config.locatorBar()) this.toJava.locator = new Locator(ctx.channel(), this.config.debug());
-        if (this.config.lceSkins()) this.toJava.skins = new PlayerSkins(ctx.channel(), this.config.debug());
+        this.toJava.lceSkins = this.config.lceSkins();
+        this.toJava.skins = new PlayerSkins(ctx.channel(), this.config.debug()); // also the tab list
         if (this.config.worldBorder()) this.toJava.edge = new WorldEdge(ctx.channel(), ctx.alloc(), this.config.debug());
-        if (this.config.joinLeaveMessages() || this.toJava.skins != null) {
-            this.toJava.presence = new Presence(this.config.joinLeaveMessages() ? io.github.goeroesmonk.java2lce.LcePlugin.messages() : null,
-                    this.toJava.skins);
-        }
+        this.toJava.presence = new Presence(this.config.joinLeaveMessages() ? io.github.goeroesmonk.java2lce.LcePlugin.messages() : null,
+                this.toJava.skins);
         this.toJava.toServer = packet -> toServer(ctx, packet);
+        this.toJava.sendLater = () -> sendLaterChunks(ctx);
         this.toLce = new JavaToLce(ctx.alloc(), this.toJava);
         this.toJava.items = new PlayerItems(() -> {
             final ProxyConnection proxy = ProxyConnection.fromChannel(ctx.channel());
@@ -635,6 +635,27 @@ public final class LceCodec extends ChannelDuplexHandler {
         }
     }
 
+    private boolean sendingLater;
+
+    /** The kept chunks around a respawn point: a few at a time, so other packets get through in between. */
+    private void sendLaterChunks(final ChannelHandlerContext ctx) {
+        if (this.sendingLater) return;
+        this.sendingLater = true;
+        ctx.executor().schedule(() -> {
+            this.sendingLater = false;
+            if (this.state != State.PLAY || !ctx.channel().isActive()) return;
+            final java.util.List<ByteBuf> out = new java.util.ArrayList<>();
+            boolean more = true;
+            try {
+                more = this.toJava.laterChunks(8, out);
+            } catch (Exception e) {
+                Logger.LOGGER.warn("LCE: could not send a kept chunk again: " + e);
+            }
+            for (ByteBuf b : out) toVia(ctx, b);
+            if (more) sendLaterChunks(ctx);
+        }, 20, TimeUnit.MILLISECONDS);
+    }
+
     private static final long DOOR_TOP_DELAY_MS = 120;
     private static final long STOP_WINDOW_MS = 1500;
     private static final long HOLD_BLOCK_MS = 2200;
@@ -687,6 +708,7 @@ public final class LceCodec extends ChannelDuplexHandler {
             return;
         }
         if (this.config.debug()) Logger.LOGGER.info("[LCE] dig: block not broken yet, finish sent again (" + this.retryCount + ")");
+        this.stopped.put(this.retryKey, System.currentTimeMillis()); // the server answers with the old block again: hold that back too
         toServer(ctx, mine.copy());
         ctx.executor().schedule(() -> retryStop(ctx, mine), STOP_RETRY_MS, TimeUnit.MILLISECONDS);
     }
@@ -1104,10 +1126,16 @@ public final class LceCodec extends ChannelDuplexHandler {
             final int r = packet.readerIndex();
             this.toJava.edge.playerAt(this.toJava.dimension, packet.getDouble(r), packet.getDouble(r + 24), b -> toVia(ctx, b));
         }
+        final boolean refused = id == 0x0F && SelfPlacement.insidePlayer(this.toJava, packet);
         if (this.ackForNextPacket != null && (id == 0x0F || id == 0x0E)) {
             classifyAck(this.ackForNextPacket, id, packet);
+            if (refused) this.ackForNextPacket.done = true;
             this.ackForNextPacket = null;
             ctx.executor().execute(this::flushAcks); // after this packet went to the server
+        }
+        if (refused) {
+            if (this.config.debug()) Logger.LOGGER.info("[LCE] place: the block would be inside the player, not sent");
+            return;
         }
         if (id == 0x0E && packet.readableBytes() >= 10 && packet.getByte(packet.readerIndex()) == 2) {
             final int ri = packet.readerIndex();
