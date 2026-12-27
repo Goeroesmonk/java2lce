@@ -39,7 +39,7 @@ public final class LceSounds {
             "mob.horse.donkey.hit", "mob.horse.hit", "mob.horse.zombie.idle", "mob.horse.skeleton.idle", "mob.horse.donkey.idle",
             "mob.horse.idle", "mob.horse.donkey.angry", "mob.horse.angry", "mob.horse.gallop", "mob.horse.breathe", "mob.horse.wood",
             "mob.horse.soft", "mob.horse.jump", "mob.witch.idle", "mob.witch.hurt", "mob.witch.death", "mob.slime.big", "mob.slime.small",
-            "eating", "random.levelup", "fire.new_ignite"
+            "eating", "random.levelup", "fire.new_ignite", "damage.critical"
     };
 
     private static final Map<String, String> RENAMED = Map.ofEntries(

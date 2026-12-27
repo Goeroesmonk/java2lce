@@ -74,12 +74,8 @@ public final class LceToJava {
     WorldEdge edge;
     /** The items of the player, for what newer clients leave to the server. */
     PlayerItems items;
-    /** Plays a door sound for 1.9+ clients, false for older ones. */
-    DoorSound doorSound;
-
-    interface DoorSound {
-        boolean play(int event, int x, int y, int z);
-    }
+    /** Sounds of newer clients. */
+    ClientSounds sounds;
     /** Recipe book clicks. */
     RecipePlacer recipes;
     /** What is in the inventory and the crafting table. */
@@ -295,6 +291,24 @@ public final class LceToJava {
 
     private int portalAxis(final int x, final int y, final int z) {
         return ChunkConverter.portalAxis(blockId(x - 1, y, z), blockId(x + 1, y, z), blockId(x, y, z - 1), blockId(x, y, z + 1));
+    }
+
+    private static final int DRAGON_FIREBALL_SPLASH = 9001; // LCE level event
+
+    private ByteBuf sound(final String name, final int x, final int y, final int z, final float volume, final int pitch) {
+        final ByteBuf b = pkt(0x3E);
+        Types.writeString(b, name);
+        b.writeInt(x);
+        b.writeInt(y);
+        b.writeInt(z);
+        b.writeFloat(volume);
+        b.writeByte(pitch);
+        return b;
+    }
+
+    /** The player clicks a block. */
+    void clicked(final int x, final int y, final int z, final int face, final int item) {
+        if (this.sounds != null && face >= 0 && face < 6) this.sounds.clicked(x, y, z, face, blockId(x, y, z), item);
     }
 
     private int blockId(final int x, final int y, final int z) {
@@ -925,13 +939,19 @@ public final class LceToJava {
             }
             case 0x3D -> { // level event
                 final int r = in.readerIndex();
-                if (in.getInt(r) == DoorSounds.EVENT && this.doorSound != null) {
+                if (in.getInt(r) == DoorSounds.EVENT && this.sounds != null) {
                     final int x = in.getInt(r + 4), y = in.getUnsignedByte(r + 8), z = in.getInt(r + 9);
                     final int event = DoorSounds.event(this.chunkCache.blockAt(this.dimension, x, y, z), this.chunkCache.blockAt(this.dimension, x, y - 1, z));
-                    if (this.doorSound.play(event, x, y, z)) {
+                    if (this.sounds.event(event, x, y, z)) {
                         in.skipBytes(18);
                         return true;
                     }
+                }
+                if (in.getInt(r) == DRAGON_FIREBALL_SPLASH) { // only LCE has it: the sound of it
+                    final int x = in.getInt(r + 4), y = in.getUnsignedByte(r + 8), z = in.getInt(r + 9);
+                    in.skipBytes(18);
+                    out.add(sound("random.explode", x * 8 + 4, y * 8 + 4, z * 8 + 4, 1, 60));
+                    return true;
                 }
                 copy(in, out, id, "iibiib");
             }
@@ -942,14 +962,9 @@ public final class LceToJava {
                 final float pitch = in.readFloat();
                 final String name = LceSounds.name(sound);
                 if (name != null) {
-                    final ByteBuf b = pkt(0x3E);
-                    Types.writeString(b, name);
-                    b.writeInt(x);
-                    b.writeInt(y);
-                    b.writeInt(z);
-                    b.writeFloat(volume);
-                    b.writeByte(Math.max(0, Math.min(255, (int) (pitch * 63.0F))));
-                    out.add(b);
+                    final int p = Math.max(0, Math.min(255, (int) (pitch * 63.0F)));
+                    if (this.sounds != null && (this.sounds.playedByClient(name, x, y, z, volume) || this.sounds.play(name, x, y, z, volume, p))) return true;
+                    out.add(sound(name, x, y, z, volume, p));
                 } else if (this.debug) {
                     debugLog("Unknown sound id " + sound);
                 }
@@ -962,6 +977,7 @@ public final class LceToJava {
             }
             case 0x47 -> { // spawn (painting / xp orb / lightning): remember the entity
                 final int spawnedId = in.getInt(in.readerIndex());
+                if (this.sounds != null) this.sounds.lightning(in.getInt(in.readerIndex() + 5), in.getInt(in.readerIndex() + 13));
                 copy(in, out, id, "ebiii");
                 this.spawned.add(spawnedId);
             }

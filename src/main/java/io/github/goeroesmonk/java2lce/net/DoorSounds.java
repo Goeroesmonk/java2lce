@@ -1,21 +1,10 @@
 package io.github.goeroesmonk.java2lce.net;
 
-import com.viaversion.viaversion.api.connection.UserConnection;
-import com.viaversion.viaversion.api.minecraft.BlockPosition;
-import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
-import com.viaversion.viaversion.api.protocol.packet.State;
-import com.viaversion.viaversion.api.type.Types;
-import com.viaversion.viaversion.protocols.v1_8to1_9.Protocol1_8To1_9;
-import com.viaversion.viaversion.protocols.v1_8to1_9.packet.ClientboundPackets1_9;
-import io.netty.channel.Channel;
-import net.raphimc.viaproxy.proxy.session.ProxyConnection;
-import net.raphimc.viaproxy.util.logging.Logger;
-
 /**
  * The sounds of doors, trapdoors and fence gates for 1.9+ clients.
  * <p>
  * LCE and 1.6.4 have one event for all of them, opening and closing. 1.9 has one for each, and ViaVersion turns the old
- * one into an iron door that opens. So the plugin looks at the block and sends the 1.9 event itself.
+ * one into an iron door that opens. So the plugin looks at the block and sends the 1.9 event itself ({@link ClientSounds}).
  */
 final class DoorSounds {
 
@@ -46,25 +35,5 @@ final class DoorSounds {
             default -> 1006; // wooden door
         };
         return closing ? open + 6 : open;
-    }
-
-    /** Sends the 1.9 event; false when the client is older (it knows the old one) or not in the game yet. */
-    static boolean send(final Channel channel, final int event, final int x, final int y, final int z) {
-        try {
-            final ProxyConnection proxy = ProxyConnection.fromChannel(channel);
-            final UserConnection user = proxy == null ? null : proxy.getUserConnection();
-            if (user == null || !user.getProtocolInfo().getPipeline().contains(Protocol1_8To1_9.class)) return false;
-            if (user.getProtocolInfo().getServerState() != State.PLAY || user.getProtocolInfo().getClientState() != State.PLAY) return false;
-            final PacketWrapper p = PacketWrapper.create(ClientboundPackets1_9.LEVEL_EVENT, user);
-            p.write(Types.INT, event);
-            p.write(Types.BLOCK_POSITION1_8, new BlockPosition(x, y, z));
-            p.write(Types.INT, 0);
-            p.write(Types.BOOLEAN, false);
-            p.send(Protocol1_8To1_9.class);
-            return true;
-        } catch (Throwable t) {
-            Logger.LOGGER.warn("LCE: could not play a door sound: " + t);
-            return false;
-        }
     }
 }

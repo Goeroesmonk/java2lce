@@ -25,6 +25,9 @@ final class ChunkCache {
         final byte[] compressed; // null: empty chunk
         final int ys;
         final Map<Integer, Integer> edits = new HashMap<>();   // y << 8 | z << 4 | x -> id << 4 | data
+        boolean relight;  // blocks in or next to it changed: the light the server sent is old
+        byte[] lit;       // the data with the changes and the right light (deflated), null when it has to be worked out
+        int litYs;
         final Map<Integer, byte[]> tiles = new LinkedHashMap<>(); // (y << 8 | z << 4 | x) << 1 | sign -> 1.6.4 packet
 
         Kept(final byte[] compressed, final int ys) {
@@ -46,7 +49,16 @@ final class ChunkCache {
 
     /** A full chunk from the server: it replaces what was kept. */
     void full(final int dim, final int cx, final int cz, final byte[] compressed, final int ys) {
-        this.chunks.put(key(dim, cx, cz), new Kept(compressed, ys));
+        final Kept kept = new Kept(compressed, ys);
+        this.chunks.put(key(dim, cx, cz), kept);
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                final Kept near = this.chunks.get(key(dim, cx + dx, cz + dz));
+                if (near == null) continue;
+                near.lit = null;
+                if (!near.edits.isEmpty()) kept.relight = true;
+            }
+        }
     }
 
     boolean has(final int dim, final int cx, final int cz) {
@@ -57,15 +69,71 @@ final class ChunkCache {
     boolean restore(final int dim, final int cx, final int cz, final ByteBufAllocator alloc, final List<ByteBuf> out) throws Exception {
         final Kept e = this.chunks.get(key(dim, cx, cz));
         if (e == null) return false;
-        final byte[] data = applied(e.compressed, e.ys, e.edits);
-        out.add(ChunkConverter.fullChunk(alloc, cx, cz, e.ys, data, dim == 0));
+        if (!e.relight) {
+            out.add(ChunkConverter.fullChunk(alloc, cx, cz, e.ys, e.compressed == null ? new byte[0] : ChunkConverter.decompress(e.compressed), dim == 0));
+        } else {
+            final byte[] data = e.lit != null ? inflate(e.lit) : relit(e, dim, cx, cz);
+            out.add(ChunkConverter.fullChunk(alloc, cx, cz, e.litYs, data, dim == 0));
+        }
         for (byte[] tile : e.tiles.values()) out.add(alloc.buffer(tile.length).writeBytes(tile));
         return true;
     }
 
-    /** The LCE chunk data with the block changes since applied. */
-    private static byte[] applied(final byte[] compressed, final int ys, final Map<Integer, Integer> edits) throws Exception {
-        final byte[] data = compressed == null ? new byte[0] : ChunkConverter.decompress(compressed);
+    /** The data of a kept chunk with the changes since, also in the light. */
+    private byte[] relit(final Kept e, final int dim, final int cx, final int cz) throws Exception {
+        final ChunkLight.Column[] columns = new ChunkLight.Column[9];
+        for (int i = 0; i < 9; i++) {
+            final Kept k = this.chunks.get(key(dim, cx + i % 3 - 1, cz + i / 3 - 1));
+            if (k == null) continue;
+            final byte[] before = k.compressed == null ? new byte[0] : ChunkConverter.decompress(k.compressed);
+            final int ys = height(k.ys, k.edits);
+            columns[i] = new ChunkLight.Column(before, k.ys, k.edits.isEmpty() && i != 4 ? before : applied(before, k.ys, ys, k.edits), ys);
+        }
+        ChunkLight.relight(columns, dim == 0);
+        final byte[] data = columns[4].now();
+        e.litYs = columns[4].ys();
+        e.lit = deflate(data);
+        return data;
+    }
+
+    private static byte[] deflate(final byte[] data) {
+        final java.util.zip.Deflater d = new java.util.zip.Deflater(java.util.zip.Deflater.BEST_SPEED);
+        try {
+            d.setInput(data);
+            d.finish();
+            final java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(16384);
+            final byte[] tmp = new byte[16384];
+            out.writeBytes(java.nio.ByteBuffer.allocate(4).putInt(data.length).array());
+            while (!d.finished()) out.write(tmp, 0, d.deflate(tmp));
+            return out.toByteArray();
+        } finally {
+            d.end();
+        }
+    }
+
+    private static byte[] inflate(final byte[] packed) throws Exception {
+        final java.util.zip.Inflater i = new java.util.zip.Inflater();
+        try {
+            final byte[] data = new byte[java.nio.ByteBuffer.wrap(packed).getInt()];
+            i.setInput(packed, 4, packed.length - 4);
+            int n = 0, r;
+            while (n < data.length && (r = i.inflate(data, n, data.length - n)) > 0) n += r;
+            return data;
+        } finally {
+            i.end();
+        }
+    }
+
+    /** The height with the changed blocks: the server sends a chunk only up to its highest block, they may be above it. */
+    private static int height(final int ys, final Map<Integer, Integer> edits) {
+        int top = ys - 1;
+        for (Map.Entry<Integer, Integer> edit : edits.entrySet()) if (edit.getValue() >> 4 != 0) top = Math.max(top, edit.getKey() >> 8);
+        return top < ys ? ys : top + 16 & ~15;
+    }
+
+    /** The LCE chunk data with the block changes since applied (a copy). */
+    private static byte[] applied(final byte[] before, final int beforeYs, final int ys, final Map<Integer, Integer> edits) {
+        final byte[] data = ys == beforeYs ? before.clone() : ChunkConverter.grow(before, beforeYs, ys);
         for (Map.Entry<Integer, Integer> edit : edits.entrySet()) {
             final int k = edit.getKey(), v = edit.getValue();
             final int x = k & 15, z = (k >> 4) & 15, y = k >> 8;
@@ -96,7 +164,9 @@ final class ChunkCache {
     static List<WorldExport.Column> columns(final List<Snapshot> snapshot) throws Exception {
         final List<WorldExport.Column> list = new java.util.ArrayList<>(snapshot.size());
         for (Snapshot s : snapshot) {
-            list.add(new WorldExport.Column(s.dim(), s.cx(), s.cz(), s.ys(), applied(s.compressed(), s.ys(), s.edits()), s.tiles()));
+            final byte[] before = s.compressed() == null ? new byte[0] : ChunkConverter.decompress(s.compressed());
+            final int ys = height(s.ys(), s.edits());
+            list.add(new WorldExport.Column(s.dim(), s.cx(), s.cz(), ys, applied(before, s.ys(), ys, s.edits()), s.tiles()));
         }
         return list;
     }
@@ -155,6 +225,14 @@ final class ChunkCache {
         if (e == null) return;
         final int k = y << 8 | (z & 15) << 4 | (x & 15);
         e.edits.put(k, id << 4 | data);
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                final Kept near = this.chunks.get(key(dim, (x >> 4) + dx, (z >> 4) + dz));
+                if (near == null) continue;
+                near.relight = true;
+                near.lit = null;
+            }
+        }
         if (id == 0) { // the block is gone: its sign / tile entity too
             e.tiles.remove(k << 1);
             e.tiles.remove(k << 1 | 1);

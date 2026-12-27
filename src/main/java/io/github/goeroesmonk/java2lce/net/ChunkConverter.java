@@ -173,15 +173,39 @@ public final class ChunkConverter {
         return new Sections(mask, raw);
     }
 
+    /** The size of the LCE data of a chunk of this height. */
+    private static int size(final int ys) {
+        return 256 * ys + 3 * 256 * (ys / 2) + 256;
+    }
+
+    /** The LCE data of a chunk with more height (the server sends it only up to its highest block): air and open sky. */
+    static byte[] grow(final byte[] buf, final int ys, final int newYs) {
+        final byte[] out = new byte[size(newYs)];
+        System.arraycopy(buf, 0, out, 0, Math.min(buf.length, 256 * ys));
+        for (int plane = 0; plane < 3; plane++) {
+            for (int x = 0; x < 16; x++) for (int z = 0; z < 16; z++) for (int y = 0; y < newYs; y++) {
+                final int v = y < ys ? nibbleAt(buf, ys, plane, x, z, y) : -1;
+                setNibbleAt(out, newYs, plane, x, z, y, v >= 0 ? v : plane == 2 ? 15 : 0);
+            }
+        }
+        if (buf.length >= size(ys)) System.arraycopy(buf, size(ys) - 256, out, out.length - 256, 256);
+        return out;
+    }
+
     /**
      * LCE nibble block -> 1.6.4 per-section nibble arrays for the sections in mask.
      * 1.6.4 index: (y&15)<<8 | z<<4 | x, byte = index >> 1, low nibble when index is even.
      */
     /** The data (meta) nibble of a block in the LCE chunk data, -1 if it is not there (debug log). */
     public static int dataAt(final byte[] buf, final int ys, final int x, final int z, final int y) {
+        return nibbleAt(buf, ys, 0, x, z, y);
+    }
+
+    /** A nibble of a block: 0 = data, 1 = block light, 2 = sky light; -1 if it is not there. */
+    static int nibbleAt(final byte[] buf, final int ys, final int plane, final int x, final int z, final int y) {
         final int lowerSpan = Math.min(ys, SECTION_HEIGHT);
         final int upperSpan = Math.max(0, ys - SECTION_HEIGHT);
-        final int off = 256 * ys;
+        final int off = 256 * ys + plane * 256 * (lowerSpan / 2 + upperSpan / 2);
         final int idx = y < SECTION_HEIGHT ? off + ((x * 16 + z) * (lowerSpan / 2)) + (y >> 1)
                 : off + 256 * (lowerSpan / 2) + ((x * 16 + z) * (upperSpan / 2)) + ((y - SECTION_HEIGHT) >> 1);
         if (idx < 0 || idx >= buf.length) return -1;
@@ -190,9 +214,13 @@ public final class ChunkConverter {
 
     /** Sets the data (meta) nibble of a block in the LCE chunk data (a kept chunk, ChunkCache). */
     public static void setDataAt(final byte[] buf, final int ys, final int x, final int z, final int y, final int value) {
+        setNibbleAt(buf, ys, 0, x, z, y, value);
+    }
+
+    static void setNibbleAt(final byte[] buf, final int ys, final int plane, final int x, final int z, final int y, final int value) {
         final int lowerSpan = Math.min(ys, SECTION_HEIGHT);
         final int upperSpan = Math.max(0, ys - SECTION_HEIGHT);
-        final int off = 256 * ys;
+        final int off = 256 * ys + plane * 256 * (lowerSpan / 2 + upperSpan / 2);
         final int idx = y < SECTION_HEIGHT ? off + ((x * 16 + z) * (lowerSpan / 2)) + (y >> 1)
                 : off + 256 * (lowerSpan / 2) + ((x * 16 + z) * (upperSpan / 2)) + ((y - SECTION_HEIGHT) >> 1);
         if (idx < 0 || idx >= buf.length) return;
