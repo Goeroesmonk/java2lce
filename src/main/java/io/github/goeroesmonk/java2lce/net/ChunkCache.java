@@ -118,6 +118,7 @@ final class ChunkCache {
             data = applied(unpacked(e), e.ys, ys, e.edits);
         }
         out.add(ChunkConverter.fullChunk(alloc, cx, cz, ys, data, dim == 0));
+        FlowerPots.inChunk(alloc, cx, cz, ys, data, out);
         for (byte[] tile : e.tiles.values()) out.add(alloc.buffer(tile.length).writeBytes(tile));
         return true;
     }
@@ -242,6 +243,7 @@ final class ChunkCache {
             }
             case 0x82, 0x84 -> { // sign / tile entity: int x, short y, int z, ...
                 if (b.readableBytes() < 11) return;
+                if (b.getUnsignedByte(ri) == 0x84 && b.readableBytes() > 11 && b.getByte(ri + 11) == FlowerPots.ACTION) return; // made from the block
                 final int x = b.getInt(ri + 1), y = b.getShort(ri + 5), z = b.getInt(ri + 7);
                 if (y < 0 || y > 255) return;
                 final Kept e = this.chunks.get(key(dim, x >> 4, z >> 4));

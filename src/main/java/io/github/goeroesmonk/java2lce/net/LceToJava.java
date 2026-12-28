@@ -2147,6 +2147,7 @@ public final class LceToJava {
                 this.debugYs = ys;
             }
             out.add(ChunkConverter.fullChunk(this.alloc, x >> 4, z >> 4, ys, data, this.dimension == 0));
+            FlowerPots.inChunk(this.alloc, x >> 4, z >> 4, ys, data, out);
             this.chunkCache.full(this.dimension, x >> 4, z >> 4, size == 0 ? null : compressed, ys);
             this.loadedChunks.add(chunkKey(x >> 4, z >> 4));
             this.statChunksIn++;

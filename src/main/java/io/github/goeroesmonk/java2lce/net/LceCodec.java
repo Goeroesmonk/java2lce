@@ -122,7 +122,7 @@ public final class LceCodec extends ChannelDuplexHandler {
         this.ackForNextPacket = null;
         for (final HeldChange h : this.heldChanges.values()) {
             h.timer.cancel(false);
-            h.packet.release();
+            h.release();
         }
         this.heldChanges.clear();
     }
@@ -584,6 +584,7 @@ public final class LceCodec extends ChannelDuplexHandler {
             // Via reads the packet id as a VarInt, pre-netty ids are one unsigned byte
             final int id = packet.readUnsignedByte();
             final boolean doorTop = id == 0x35 && isDoorTop(packet);
+            final ByteBuf pots = pots(id, packet);
             long changeKey = 0;
             boolean changeAir = false;
             if (id == 0x35 && packet.readableBytes() >= 12) {
@@ -604,7 +605,7 @@ public final class LceCodec extends ChannelDuplexHandler {
                 final HeldChange old = this.heldChanges.remove(changeKey);
                 if (old != null) {
                     old.timer.cancel(false);
-                    old.packet.release();
+                    old.release();
                 }
                 final Long stopAt = this.stopped.get(changeKey);
                 if (!changeAir && stopAt != null && System.currentTimeMillis() - stopAt < STOP_WINDOW_MS) {
@@ -612,14 +613,15 @@ public final class LceCodec extends ChannelDuplexHandler {
                     // moment later. Java clients showed the block again for that moment. Hold the old block back, an air
                     // update in the meantime replaces it.
                     final long key = changeKey;
-                    final HeldChange held = new HeldChange(framed);
+                    final HeldChange held = new HeldChange(framed, pots);
                     held.timer = ctx.executor().schedule(() -> {
                         if (this.heldChanges.get(key) == held) {
                             this.heldChanges.remove(key);
                             if (ctx.channel().isActive() && this.state == State.PLAY) {
                                 ctx.fireChannelRead(held.packet);
+                                if (held.pots != null) ctx.fireChannelRead(held.pots);
                             } else {
-                                held.packet.release();
+                                held.release();
                             }
                         }
                     }, HOLD_BLOCK_MS, TimeUnit.MILLISECONDS);
@@ -647,10 +649,40 @@ public final class LceCodec extends ChannelDuplexHandler {
             }
             if (id == 0x34) noteChunkUpdate(framed);
             ctx.fireChannelRead(framed);
+            if (pots != null) ctx.fireChannelRead(pots);
             if (id == 0x35 || id == 0x34) flushAcks(); // after the update: the client has the server's block then
         } finally {
             packet.release();
         }
+    }
+
+    /** The plants of the flower pots in a block change packet (after the id), with their lengths for ViaProxy; null when there are none. */
+    private ByteBuf pots(final int id, final ByteBuf p) {
+        if (id != 0x35 && id != 0x34) return null;
+        final int r = p.readerIndex();
+        ByteBuf all = null;
+        if (id == 0x35) {
+            if (p.readableBytes() < 12 || p.getShort(r + 9) != FlowerPots.POT) return null;
+            all = frame(all, FlowerPots.packet(this.ctx.alloc(), p.getInt(r), p.getUnsignedByte(r + 4), p.getInt(r + 5), p.getUnsignedByte(r + 11)));
+        } else {
+            final int x = p.getInt(r) << 4, z = p.getInt(r + 4) << 4, count = p.getUnsignedShort(r + 8);
+            for (int i = r + 14; i < r + 14 + count * 4; i += 4) {
+                final int rec = p.getInt(i);
+                if ((rec >>> 4 & 0xFFF) != FlowerPots.POT) continue;
+                all = frame(all, FlowerPots.packet(this.ctx.alloc(), x + (rec >>> 28), rec >>> 16 & 0xFF, z + (rec >>> 24 & 15), rec & 15));
+            }
+        }
+        return all;
+    }
+
+    private ByteBuf frame(final ByteBuf to, final ByteBuf packet) {
+        final ByteBuf out = to == null ? this.ctx.alloc().buffer() : to;
+        final int id = packet.readUnsignedByte();
+        Types.writeVarInt(out, packet.readableBytes() + (id >= 0x80 ? 2 : 1));
+        Types.writeVarInt(out, id);
+        out.writeBytes(packet);
+        packet.release();
+        return out;
     }
 
     /** Counts the respawns. */
@@ -666,7 +698,7 @@ public final class LceCodec extends ChannelDuplexHandler {
         }
         for (final HeldChange h : this.heldChanges.values()) {
             h.timer.cancel(false);
-            h.packet.release();
+            h.release();
         }
         this.heldChanges.clear();
         this.stopped.clear();
@@ -705,8 +737,16 @@ public final class LceCodec extends ChannelDuplexHandler {
         final ByteBuf packet;
         java.util.concurrent.ScheduledFuture<?> timer;
 
-        HeldChange(final ByteBuf packet) {
+        final ByteBuf pots; // null: none
+
+        HeldChange(final ByteBuf packet, final ByteBuf pots) {
             this.packet = packet;
+            this.pots = pots;
+        }
+
+        void release() {
+            this.packet.release();
+            if (this.pots != null) this.pots.release();
         }
     }
 
