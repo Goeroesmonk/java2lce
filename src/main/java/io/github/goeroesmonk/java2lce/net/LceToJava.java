@@ -1424,9 +1424,10 @@ public final class LceToJava {
     private boolean isBrokenVelocity(final int idAndFlag, final ByteBuf in) {
         final int r = in.readerIndex();
         if (in.readableBytes() < 7) {
-            // nothing after it yet: wait a little, then take the small form (the shorts would not fit either)
+            // nothing after it yet: wait a little, then take the small form, unless what is left is just the shorts
             if (in.readableBytes() < 3 || !waitedLongEnough(r)) throw new VelocityWait();
-            return false;
+            return in.readableBytes() == 6 && longVelocity(in, r) && known(idAndFlag & 0x7FFF)
+                    && !(SERVER_PACKETS.get(in.getUnsignedByte(r + 3)) && fixedLength(in.getUnsignedByte(r + 3)) == 3 && nextPacketScore(in, r + 3) > 0);
         }
         final boolean smallFits = SERVER_PACKETS.get(in.getUnsignedByte(r + 3));
         final boolean shortsFit = SERVER_PACKETS.get(in.getUnsignedByte(r + 6));
@@ -1443,27 +1444,20 @@ public final class LceToJava {
         if (!known(idAndFlag & 0x7FFF)) return false;
         // both readings land on a valid packet id: does the next packet name an entity we know?
         // (the server sends metadata / moves / velocity for the same entities in a row)
-        final int limit = r + 6 + 64; // both readings are scored over the same bytes
-        this.chainKnown.clear();
-        int small, shorts;
-        try {
-            small = chainScore(in, r + 3, limit, 0x1C, true);
-            shorts = chainScore(in, r + 6, limit, 0x1C, true);
-        } catch (IndexOutOfBoundsException notThere) {
-            small = shorts = 0; // the next packet is not all there yet
-        } finally {
-            this.chainKnown.clear();
-        }
-        if (in.writerIndex() < limit && Math.abs(small - shorts) < 3) {
-            // not all of the window is there and it is not clear yet: wait for more data, but not long (everything
-            // after this packet waits too)
+        final int limit = Math.min(in.writerIndex(), r + 6 + LOOK_AHEAD); // both readings are scored over the same bytes
+        final int small = score(in, r + 3, limit), shorts = score(in, r + 6, limit);
+        final boolean smallFails = small <= IMPOSSIBLE / 2, shortsFail = shorts <= IMPOSSIBLE / 2;
+        if (smallFails == shortsFail && in.writerIndex() < r + 6 + 64 && Math.abs(small - shorts) < 3) {
+            // not much is there yet and it is not clear: wait for more data, but not long (everything after this packet
+            // waits too)
             if (!waitedLongEnough(r)) throw new VelocityWait();
         }
         this.velocityWaitAt = -1;
-        if (this.debug && shorts > small) {
+        if (this.debug && (smallFails || shorts > small)) {
             debugLog("velocity read as shorts 0x" + Integer.toHexString(idAndFlag) + ": bytes score " + small + ", shorts score " + shorts + " "
                     + io.netty.buffer.ByteBufUtil.hexDump(in, r, Math.min(in.readableBytes(), 24)));
         }
+        if (smallFails != shortsFail) return smallFails;
         // In a long fall or a jump the byte the small reading takes for the next packet id is part of the y speed and can
         // be any id. Velocity is nearly always followed by movement: on a tie take the reading where it is.
         if (shorts == small && shorts > 0) return usual(in.getUnsignedByte(r + 6)) && !usual(in.getUnsignedByte(r + 3));
@@ -1476,69 +1470,147 @@ public final class LceToJava {
         return id == 0x08 || id == 0x1C || (id >= 0x1F && id <= 0x23) || id == 0x26 || id == 0x28 || (id >= 0xA3 && id <= 0xA5);
     }
 
+    private static final int LOOK_AHEAD = 256;
+    /** The score of a reading that leads to a packet the server cannot have sent. */
+    private static final int IMPOSSIBLE = -1000;
+    /** Scores by position, so that several ambiguous velocities in a row do not double the work each time. */
+    private final Map<Integer, Integer> chainScores = new HashMap<>();
+
+    private int score(final ByteBuf data, final int at, final int limit) {
+        final ByteBuf in = data.slice(0, data.writerIndex()); // reading past what is there throws, not returns old bytes
+        this.chainKnown.clear();
+        this.chainScores.clear();
+        try {
+            return chainScore(in, at, limit, 0x1C);
+        } finally {
+            this.chainKnown.clear();
+            this.chainScores.clear();
+        }
+    }
+
     /**
-     * How believable the packets starting at {@code at} are: follows the packets of a known size up to {@code limit} (moves, head
-     * rotations, ...) and adds up {@link #nextPacketScore}; an invalid packet id on the way costs 3.
+     * How believable the packets starting at {@code at} are: follows them up to {@code limit} and adds up
+     * {@link #nextPacketScore}. The right reading never leads to an impossible packet, the wrong one does so soon.
      */
-    private int chainScore(final ByteBuf in, int at, final int limit, int previous, boolean first) {
-        int total = 0;
-        while (at < limit && at < in.writerIndex()) {
+    private int chainScore(final ByteBuf in, final int start, final int limit, int previous) {
+        final Integer before = this.chainScores.get(start);
+        if (before != null) return before;
+        int total = 0, at = start;
+        while (at < limit) {
             final int id = in.getUnsignedByte(at);
-            if (!SERVER_PACKETS.get(id)) return total - 3;
+            if (!SERVER_PACKETS.get(id)) {
+                total = IMPOSSIBLE;
+                break;
+            }
             if (id == 0x00 && previous == 0x00) total -= 2; // misread zeros look like keep alives (one a second)
             previous = id;
-            if (first) {
-                total += nextPacketScore(in, at); // may wait for more data
-                first = false;
-            } else {
-                try {
-                    total += nextPacketScore(in, at);
-                } catch (IndexOutOfBoundsException end) {
-                    return total;
-                }
+            final int score;
+            try {
+                score = nextPacketScore(in, at);
+            } catch (IndexOutOfBoundsException end) { // not all there yet
+                break;
             }
-            if (id == 0x1C && at + 3 <= in.writerIndex() && (in.getUnsignedShort(at + 1) & 0x800) != 0) {
-                // another ambiguous velocity: follow both readings
-                return total + Math.max(chainScore(in, at + 6, limit, id, false), chainScore(in, at + 9, limit, id, false));
+            if (score <= IMPOSSIBLE) {
+                total = IMPOSSIBLE;
+                break;
+            }
+            total += score;
+            if (id == 0x1C && (in.getUnsignedShort(at + 1) & 0x800) != 0) {
+                // another ambiguous velocity: follow both readings, the long one only when it can be one
+                int rest = chainScore(in, at + 6, limit, id);
+                if (at + 9 > limit) { // it ends here: nothing says that it is the short one
+                    rest = Math.max(rest, 0);
+                } else if (longVelocity(in, at + 3)) {
+                    rest = Math.max(rest, chainScore(in, at + 9, limit, id) - (known(in.getUnsignedShort(at + 1) & 0x7FFF) ? 0 : 3));
+                }
+                total = rest <= IMPOSSIBLE / 2 ? IMPOSSIBLE : total + rest;
+                break;
             }
             int len = fixedLength(id);
             if (id == 0x1C) len = 9; // velocity without the flag
             if (len == 0) len = variableLength(in, at, id);
-            if (len <= 0) return total;
-            if (id == 0x17 || id == 0x18) this.chainKnown.add(in.getUnsignedShort(at + 1)); // spawned on the way
+            if (len == IMPOSSIBLE) {
+                total = IMPOSSIBLE;
+                break;
+            }
+            if (len <= 0) break;
+            // spawned on the way
+            if (id == 0x17 || id == 0x18) this.chainKnown.add(in.getUnsignedShort(at + 1));
+            else if (id == 0x14 || id == 0x19 || id == 0x1A || id == 0x47) this.chainKnown.add(in.getInt(at + 1));
             at += len;
         }
+        this.chainScores.put(start, total);
         return total;
     }
 
-    /** Length of some variable size packets (with the id byte), -1 if unknown / not all there / not plausible. */
+    /** The server uses shorts only when a value does not fit in a byte * 16, and limits motion to 3.9 blocks a tick. */
+    private static boolean longVelocity(final ByteBuf in, final int at) {
+        boolean big = false;
+        for (int i = 0; i < 3; i++) {
+            final int v = in.getShort(at + i * 2);
+            if (v < -31200 || v > 31200) return false;
+            if (v < -128 * 16 || v >= 128 * 16) big = true;
+        }
+        return big;
+    }
+
+    /** Length of variable size packets (with the id byte), -1 if unknown / not all there, IMPOSSIBLE when it cannot be one. */
     private static int variableLength(final ByteBuf in, final int at, final int id) {
         try {
             int p = at + 1;
             switch (id) {
-                case 0x28 -> { // metadata
+                case 0x28 -> p = skipMetadata(in, p + 4);
+                case 0x05 -> p = skipItem(in, p + 4 + 2);
+                case 0x14 -> p = skipMetadata(in, skipString(in, p + 4, 64) + 12 + 3 + 2 + 16 + 1 + 4 + 4 + 4); // player
+                case 0x19 -> p = skipString(in, p + 4, 32) + 16; // painting
+                case 0x34 -> { // chunk tiles update
                     p += 4;
-                    p = skipMetadata(in, p);
+                    final int flags = in.getUnsignedByte(p++);
+                    for (int i = 0; i < (flags & 0x1F); i++) {
+                        final boolean block = (in.getShort(p) & 0x80) != 0;
+                        if (i == 0 && !block) return IMPOSSIBLE;
+                        p += 3 + (block ? 1 : 0) + ((flags & 0x80) != 0 ? 0 : 1);
+                    }
                 }
-                case 0x05 -> { // equipment
-                    p += 4 + 2;
-                    p = skipItem(in, p);
+                case 0x3C -> { // explosion
+                    final int only = in.getUnsignedByte(p++);
+                    if (only > 1) return IMPOSSIBLE;
+                    if (only == 0) {
+                        final int count = in.getInt(p + 28);
+                        if (count < 0 || count > 32768) return IMPOSSIBLE;
+                        p += 32 + count * 3;
+                    }
+                    p += 12;
                 }
+                case 0x3F -> p = skipString(in, p, 64) + 32; // particles
+                case 0x67 -> p = skipItem(in, p + 3);
+                case 0x68 -> { // window
+                    final int count = in.getShort(p + 1);
+                    if (count < 0 || count > 256) return IMPOSSIBLE;
+                    p += 3;
+                    for (int i = 0; i < count; i++) p = skipItem(in, p);
+                }
+                case 0x82 -> { // sign
+                    p += 12;
+                    for (int i = 0; i < 4; i++) p = skipString(in, p, 256);
+                }
+                case 0x83 -> p += 6 + in.getUnsignedShort(p + 4); // map
+                case 0x84 -> p += 13 + Math.max(in.getShort(p + 11), 0); // tile entity
                 case 0x2C -> { // attributes
                     p += 4;
                     final int count = in.getInt(p);
-                    if (count < 0 || count > 32) return -1;
+                    if (count < 0 || count > 32) return IMPOSSIBLE;
                     p += 4;
                     for (int i = 0; i < count; i++) {
                         p += 2 + 8;
                         final int mods = in.getShort(p);
-                        if (mods < 0 || mods > 64) return -1;
+                        if (mods < 0 || mods > 64) return IMPOSSIBLE;
                         p += 2 + mods * (4 + 8 + 1);
                     }
                 }
                 case 0x03 -> { // chat
                     final int len = chatLength(in, at);
-                    if (len <= 0) return -1;
+                    if (len <= 0) return len == -1 ? IMPOSSIBLE : -1;
                     p = at + len;
                 }
                 case 0x17 -> { // object spawn
@@ -1552,14 +1624,14 @@ public final class LceToJava {
                 }
                 case 0x1D -> { // destroy
                     final int count = in.getByte(p);
-                    if (count < 0 || count > 64) return -1;
+                    if (count < 0) return IMPOSSIBLE;
                     p += 1 + count * 4;
                 }
                 case 0x33 -> { // chunk
-                    if (in.getUnsignedByte(p) > 3) return -1;
+                    if (in.getUnsignedByte(p) > 3) return IMPOSSIBLE;
                     p += 1 + 4 + 2 + 4 + 3;
                     final int size = in.getInt(p) & 0x3FFFFFFF;
-                    if (size > 4 * 1024 * 1024) return -1;
+                    if (size > 4 * 1024 * 1024) return IMPOSSIBLE;
                     p += 4 + size;
                 }
                 default -> {
@@ -1567,9 +1639,24 @@ public final class LceToJava {
                 }
             }
             return p <= in.writerIndex() ? p - at : -1;
+        } catch (NotPossible e) {
+            return IMPOSSIBLE;
         } catch (IndexOutOfBoundsException e) {
             return -1;
         }
+    }
+
+    /** Bytes that cannot be what they are read as. */
+    private static final class NotPossible extends RuntimeException {
+        NotPossible() {
+            super(null, null, false, false);
+        }
+    }
+
+    private static int skipString(final ByteBuf in, final int p, final int max) {
+        final int len = in.getShort(p);
+        if (len < 0 || len > max) throw new NotPossible();
+        return p + 2 + len * 2;
     }
 
     /** Length of an LCE chat packet at {@code at}: -1 if not plausible, -2 if not all there. */
@@ -1599,15 +1686,15 @@ public final class LceToJava {
                 case 2, 3 -> p += 4;
                 case 4 -> {
                     final int len = in.getShort(p);
-                    if (len < 0 || len > 1024) throw new IndexOutOfBoundsException();
+                    if (len < 0 || len > 1024) throw new NotPossible();
                     p += 2 + len * 2;
                 }
                 case 5 -> p = skipItem(in, p);
                 case 6 -> p += 12;
-                default -> throw new IndexOutOfBoundsException();
+                default -> throw new NotPossible();
             }
         }
-        throw new IndexOutOfBoundsException(); // no end marker: not metadata
+        throw new NotPossible(); // no end marker: not metadata
     }
 
     private static int skipItem(final ByteBuf in, int p) {
@@ -1624,6 +1711,11 @@ public final class LceToJava {
     /** A block position that can be in an LCE world (they are small). */
     private static boolean inWorld(final int x, final int y, final int z) {
         return Math.abs((long) x) < 32768 && Math.abs((long) z) < 32768 && y >= 0 && y < 256;
+    }
+
+    /** An entity position (3 ints, 1/32 blocks) that can be in an LCE world. */
+    private static boolean nearWorld(final ByteBuf in, final int at) {
+        return Math.abs((long) in.getInt(at)) < 32768 * 32 && Math.abs((long) in.getInt(at + 4)) < 4096 * 32 && Math.abs((long) in.getInt(at + 8)) < 32768 * 32;
     }
 
     /** Length of packets with a fixed size (with the id byte), 0 for others. */
@@ -1656,6 +1748,12 @@ public final class LceToJava {
             case 0x36 -> 15;         // tile event (chests, pistons, note blocks)
             case 0x37 -> 18;         // block break progress
             case 0x69 -> 6;          // window property
+            case 0x0D -> 42;         // our position
+            case 0x65 -> 2;          // close window
+            case 0x6A -> 5;          // answer to a click
+            case 0x85 -> 14;         // sign editor
+            case 0x9B -> 17;         // chunk area
+            case 0xCA -> 10;         // abilities
             default -> 0;
         };
     }
@@ -1671,7 +1769,8 @@ public final class LceToJava {
             case 0x05 -> { // equipment: entity, slot 0..4, item id (or -1)
                 if (at + 9 > end) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
                 final int slot = in.getShort(at + 5), item = in.getShort(at + 7);
-                return known(in.getInt(at + 1)) && slot >= 0 && slot <= 4 && item >= -1 && item < 4096 ? 2 : -3;
+                if (slot < 0 || slot > 4 || item < -1 || item >= 4096) return IMPOSSIBLE;
+                return known(in.getInt(at + 1)) ? 2 : -2;
             }
             case 0x12, 0x16, 0x23, 0x26, 0x28, 0x29, 0x2A, 0x2C -> { // int entity id
                 if (at + 5 > end) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
@@ -1685,10 +1784,10 @@ public final class LceToJava {
             }
             case 0x33 -> { // chunk: flags, int x, short y, int z, 3 sizes, int length, then zlib data
                 if (at + 20 > end) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
-                if (in.getUnsignedByte(at + 1) > 3) return -2;
+                if (in.getUnsignedByte(at + 1) > 3) return IMPOSSIBLE;
                 final int len = in.getInt(at + 15) & 0x3FFFFFFF;
                 if (len == 0) return 1;
-                return in.getUnsignedByte(at + 19) == 0x78 ? 2 : -2;
+                return in.getUnsignedByte(at + 19) == 0x78 ? 2 : IMPOSSIBLE;
             }
             case 0x27 -> { // attach: rider and vehicle (-1 = none) must exist, type 0 / 1
                 if (at + 10 > end) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
@@ -1700,40 +1799,90 @@ public final class LceToJava {
                 final float health = in.getFloat(at + 1), saturation = in.getFloat(at + 7);
                 final int food = in.getShort(at + 5);
                 return health >= 0 && health <= 1000 && (health == 0 || health >= 0.001F) && food >= 0 && food <= 20
-                        && saturation >= 0 && saturation <= 20 ? 0 : -4;
+                        && saturation >= 0 && saturation <= 20 ? 0 : IMPOSSIBLE;
             }
             case 0x32 -> { // chunk visibility: a sensible chunk, visible 0 / 1
                 if (at + 10 > end) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
                 final int cx = in.getInt(at + 1), cz = in.getInt(at + 5), v = in.getUnsignedByte(at + 9);
-                return Math.abs(cx) < 2048 && Math.abs(cz) < 2048 && v <= 1 ? 1 : -3;
+                return Math.abs(cx) < 2048 && Math.abs(cz) < 2048 && v <= 1 ? 1 : IMPOSSIBLE;
             }
             case 0x03 -> { // chat: message type, string / int counts, strings of a sensible length
                 final int len = chatLength(in, at);
                 if (len == -2) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
-                return len > 0 ? 2 : -3;
+                return len > 0 ? 2 : IMPOSSIBLE;
             }
             case 0x04 -> { // time: world age and day time, both small positive numbers
                 if (at + 17 > end) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
                 final long age = in.getLong(at + 1), time = in.getLong(at + 9);
-                return age >= 0 && age < (1L << 40) && Math.abs(time) < (1L << 40) ? 1 : -2;
+                return age >= 0 && age < (1L << 40) && Math.abs(time) < (1L << 40) ? 1 : IMPOSSIBLE;
             }
             case 0x18 -> { // mob spawn: a real mob type
-                if (at + 4 > end) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
+                if (at + 16 > end) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
                 final int type = in.getUnsignedByte(at + 3);
-                return type >= 48 && type <= 120 ? 1 : -2;
+                return type >= 48 && type <= 120 && nearWorld(in, at + 4) ? 1 : IMPOSSIBLE;
             }
             case 0x09 -> { // respawn: dimension, game mode (+ 8 hardcore), world height
                 if (at + 5 > end) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
                 final int dim = in.getByte(at + 1), mode = in.getUnsignedByte(at + 2), height = in.getShort(at + 3);
-                return dim >= -1 && dim <= 1 && (mode & ~8) <= 2 && height > 0 && height <= 512 ? 1 : -4;
+                return dim >= -1 && dim <= 1 && (mode & ~8) <= 2 && height > 0 && height <= 512 ? 1 : IMPOSSIBLE;
             }
             case 0x36 -> { // tile event: int x, short y, int z, 2 bytes, short block
                 if (at + 15 > end) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
-                return inWorld(in.getInt(at + 1), in.getShort(at + 5), in.getInt(at + 7)) ? 1 : -3;
+                return inWorld(in.getInt(at + 1), in.getShort(at + 5), in.getInt(at + 7)) ? 1 : IMPOSSIBLE;
             }
             case 0x37 -> { // block break progress: int entity, int x, int y, int z, byte
                 if (at + 18 > end) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
-                return inWorld(in.getInt(at + 5), in.getInt(at + 9), in.getInt(at + 13)) ? 1 : -3;
+                return inWorld(in.getInt(at + 5), in.getInt(at + 9), in.getInt(at + 13)) ? 1 : IMPOSSIBLE;
+            }
+            case 0x17 -> { // object spawn: short entity, type, position
+                if (at + 16 > end) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
+                final int type = in.getUnsignedByte(at + 3);
+                return type >= 1 && type <= 100 && nearWorld(in, at + 4) ? 1 : IMPOSSIBLE;
+            }
+            case 0x1A -> { // xp orb: int entity, position, short value
+                if (at + 19 > end) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
+                final int e = in.getInt(at + 1), value = in.getShort(at + 17);
+                return e >= 0 && e < 32768 && nearWorld(in, at + 5) && value >= 0 ? 2 : IMPOSSIBLE;
+            }
+            case 0x14, 0x19 -> { // player / painting: int entity, then the name
+                if (at + 7 > end) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
+                final int e = in.getInt(at + 1), name = in.getShort(at + 5);
+                return e >= 0 && e < 32768 && name > 0 && name <= 32 ? 2 : IMPOSSIBLE;
+            }
+            case 0x1D -> { // destroy: count, int entities
+                if (at + 6 > end) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
+                if (in.getByte(at + 1) < 0) return IMPOSSIBLE;
+                return in.getByte(at + 1) == 0 ? -1 : known(in.getInt(at + 2)) ? 2 : -2;
+            }
+            case 0x06 -> { // world spawn
+                if (at + 13 > end) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
+                return inWorld(in.getInt(at + 1), in.getInt(at + 5), in.getInt(at + 9)) ? -3 : IMPOSSIBLE; // rare
+            }
+            case 0x35 -> { // block change: int x, byte y, int z, short block, byte data
+                if (at + 13 > end) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
+                return inWorld(in.getInt(at + 1), 0, in.getInt(at + 6)) && in.getUnsignedShort(at + 10) < 256 ? 1 : IMPOSSIBLE;
+            }
+            case 0x34 -> { // chunk tiles update: short chunk x, z
+                if (at + 6 > end) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
+                return Math.abs(in.getShort(at + 1)) < 2048 && Math.abs(in.getShort(at + 3)) < 2048 ? 0 : IMPOSSIBLE;
+            }
+            case 0x3D -> { // level event: 1000 - 2999 and LCE's own 9000s, int x, byte y, int z, int data, bool
+                if (at + 19 > end) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
+                final int event = in.getInt(at + 1);
+                return event >= 1000 && event < 10000 && inWorld(in.getInt(at + 5), 0, in.getInt(at + 10)) && in.getUnsignedByte(at + 18) <= 1 ? 1 : IMPOSSIBLE;
+            }
+            case 0x3E -> { // sound: id, position in 1/8 blocks, volume, pitch
+                if (at + 25 > end) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
+                final float volume = in.getFloat(at + 17), pitch = in.getFloat(at + 21);
+                return in.getInt(at + 1) >= 0 && in.getInt(at + 1) < 1024 && volume >= 0 && volume <= 10000 && pitch >= 0 && pitch < 100 ? 2 : IMPOSSIBLE;
+            }
+            case 0x46 -> { // game event
+                if (at + 3 > end) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
+                return in.getUnsignedByte(at + 1) < 32 ? -3 : IMPOSSIBLE; // rare
+            }
+            case 0x10 -> { // held item
+                if (at + 3 > end) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
+                return in.getUnsignedShort(at + 1) < 9 ? -3 : IMPOSSIBLE; // rare
             }
             case 0xFF -> { // a disconnect in the middle of the stream is unlikely
                 return -1;
@@ -1742,6 +1891,12 @@ public final class LceToJava {
                 if (at + 3 > end) throw new IndexOutOfBoundsException("velocity: waiting for the next packet");
                 final int e = in.getUnsignedShort(at + 1) & 0x7FF;
                 return known(smallId(e)) ? 1 : -1;
+            }
+            case 0x01, 0x02, 0x07, 0x0A, 0x65, 0x85, 0x96, 0x97, 0x98, 0x99, 0x9C, 0x9E, 0x9F, 0xA6, 0xA7, 0xCE, 0xCF, 0xD0, 0xD1 -> {
+                return -3; // rare while playing
+            }
+            case 0x00 -> {
+                return -1;
             }
             default -> {
                 return 0;
