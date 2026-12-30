@@ -123,6 +123,8 @@ public final class LceText {
             "NAT type mismatch",
     };
 
+    private static final java.util.regex.Pattern TEXT_ID = java.util.regex.Pattern.compile("\\{\\*IDS_([0-9]+)\\*}");
+
     private LceText() {
     }
 
@@ -147,6 +149,18 @@ public final class LceText {
         }
         final String item = strings.size() > 2 ? strings.get(2) : "";
         return template.replace("%1", player).replace("%2", source).replace("%3", item);
+    }
+
+    /**
+     * LCE replaces {*IDS_number*} in chat by the game text with that number (CMinecraftApp::FormatChatMessage). It reads
+     * the number with std::stoi and nothing catches the exception for one that does not fit an int: the game crashes.
+     */
+    public static boolean crashesLce(final String text) {
+        final java.util.regex.Matcher m = TEXT_ID.matcher(text);
+        while (m.find()) {
+            if (new java.math.BigInteger(m.group(1)).bitLength() > 31) return true;
+        }
+        return false;
     }
 
     public static String disconnect(final int reason) {

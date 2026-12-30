@@ -89,6 +89,11 @@ public final class LceToJava {
     private final java.util.ArrayDeque<Runnable> after = new java.util.ArrayDeque<>();
 
     private static final int BAT = 65;
+    /** ChatPacket::e_ChatActionBar */
+    private static final int CHAT_ACTION_BAR = 77;
+    /** the server sent a chat message that crashes LCE clients (see {@link LceText#crashesLce}) */
+    boolean crashText;
+
     /** "<name>" in chat, where the server may color the name. */
     private static final java.util.regex.Pattern CHAT_NAME = java.util.regex.Pattern.compile("<([^<>]{1,96})>");
 
@@ -336,6 +341,8 @@ public final class LceToJava {
                 final List<Integer> ints = new ArrayList<>();
                 for (int i = 0; i < ((counts >> 4) & 0xF); i++) strings.add(Types.readString(in));
                 for (int i = 0; i < (counts & 0xF); i++) ints.add(in.readInt());
+                // only free text (chat and action bar) goes through the code that crashes
+                if ((type == 0 || type == CHAT_ACTION_BAR) && !strings.isEmpty() && LceText.crashesLce(strings.get(0))) this.crashText = true;
                 final String text = LceText.chat(type, strings, ints);
                 if (this.presence != null && (type == 7 || type == 8 || type == 9) && !strings.isEmpty()) {
                     this.presence.serverChat(strings.get(0), type == 8); // the server's own left / joined / kicked chat

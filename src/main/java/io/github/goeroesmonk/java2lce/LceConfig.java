@@ -27,6 +27,8 @@ public final class LceConfig {
             {"world-border", "true", "Show the edge of the LCE world as a world border, with the endless sea behind it like on LCE."},
             {"join-leave-messages", "true", "Show \"... joined / left the game\" (the plugin makes them; texts in messages.yml)."},
             {"goodbye-message", "false", "Send a chat message (messages.yml: goodbye) to the server when you leave."},
+            {"chat-crash", "false", "Leave the server like a crashed LCE client when a chat message has a text id that is too big in it,\n"
+                    + "like {*IDS_99999999999*}. Anybody on the server can make you leave with it."},
             {"xuid", "auto", "Your player id. auto makes a stable one from your user name. To use the same id as your LCE\n"
                     + "client, copy the value from its uid.dat (for example 0xD8A081207D94B205)."},
             {"netcode-version", "560", "LCE network version sent in the PreLogin packet (Revelations = 560)."},
@@ -44,6 +46,7 @@ public final class LceConfig {
     private final boolean worldBorder;
     private final boolean joinLeaveMessages;
     private final boolean goodbyeMessage;
+    private final boolean chatCrash;
 
     public LceConfig(final File dataFolder) {
         final Map<String, String> v = new LinkedHashMap<>();
@@ -98,6 +101,7 @@ public final class LceConfig {
         this.lceSkins = Boolean.parseBoolean(v.get("lce-skins"));
         this.worldBorder = Boolean.parseBoolean(v.get("world-border"));
         this.joinLeaveMessages = Boolean.parseBoolean(v.get("join-leave-messages"));
+        this.chatCrash = Boolean.parseBoolean(v.get("chat-crash"));
         this.goodbyeMessage = Boolean.parseBoolean(v.get("goodbye-message"));
     }
 
@@ -142,6 +146,10 @@ public final class LceConfig {
 
     public boolean goodbyeMessage() {
         return this.goodbyeMessage;
+    }
+
+    public boolean chatCrash() {
+        return this.chatCrash;
     }
 
     public boolean worldBorder() {

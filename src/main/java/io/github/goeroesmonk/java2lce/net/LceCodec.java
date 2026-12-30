@@ -268,7 +268,15 @@ public final class LceCodec extends ChannelDuplexHandler {
         }
         switch (this.state) {
             case PLAY -> {
-                return this.toJava.translate(id, this.stream, b -> toVia(ctx, b));
+                final boolean known = this.toJava.translate(id, this.stream, b -> toVia(ctx, b));
+                if (this.toJava.crashText) {
+                    this.toJava.crashText = false;
+                    if (this.config.chatCrash()) { // no disconnect packet to the server, like a real crash
+                        Logger.LOGGER.info("LCE: left the server, this chat message crashes LCE clients (chat-crash in the config)");
+                        fail(ctx, "§cMinecraft has crashed\n§7std::out_of_range: stoi argument out of range");
+                    }
+                }
+                return known;
             }
             case PRE_LOGIN, PING -> {
                 if (id == 0x02) {
