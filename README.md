@@ -58,7 +58,7 @@ The updater works on Linux. Windows locks loaded jars, so there it only logs tha
 | `world-border` | `true` | Show the edge of the LCE world as a world border, with the sea behind it. |
 | `join-leave-messages` | `true` | Show join / leave messages (texts in `messages.yml`). |
 | `goodbye-message` | `false` | Send the `goodbye` text of `messages.yml` as a chat message when you leave. |
-| `chat-crash` | `false` | Leave the server like a crashed LCE client when a chat message contains a text id that is too big, like `{*IDS_99999999999*}`. Anybody on the server can make you leave with it. |
+| `chat-crash` | `true` | Leave the server like a crashed LCE client when a chat message contains a text id that is too big, like `{*IDS_99999999999*}`. Anybody on the server can make you leave with it; `false` turns it off. |
 | `locator-bar` | `true` | Show the other players on the locator bar of 1.21.6+ clients. |
 | `xuid` | `auto` | Your player id. `auto` makes a stable id from your user name. To be the same player as your LCE client, copy the value from its `uid.dat`, e.g. `0xD8A081207D94B205`. |
 | `netcode-version` | `560` | LCE network version sent at login (Revelations). Change it if the server says your client is outdated. |
